@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Crafting calculator</title>
+<link rel="stylesheet" href="../theme/font.css">
+<link rel="stylesheet" href="../theme/tokens.css">
+<link rel="stylesheet" href="../theme/frame.css">
+<link rel="stylesheet" href="calc.css">
+</head>
+<body>
+<div id="bar" class="pywebview-drag-region"><span id="title">Calculator</span><span id="meInfo"></span><button id="meBtn" title="Refresh levels and tools">⟳</button><button id="helpBtn" title="Help: what this is and what the icons mean">?</button><button id="closeBtn" title="Close">✕</button></div>
+<div class="tools" id="ask" hidden><span class="w">The current calculation is not saved — replace it?</span><button id="askYes" title="Replace the current calculation: unsaved changes will be lost">Replace</button><button id="askNo" title="Keep the current calculation">Cancel</button></div>
+<div id="help" hidden></div>
+<div id="body">
+  <div class="new">
+    <input id="q" placeholder="Item name" autocomplete="off" title="Item name; Esc clears the field"><button class="rc" id="qX" title="Clear the field" hidden>✕</button>
+    <input id="n" type="number" min="1" value="1" title="Quantity">
+    <button id="go">Calculate</button>
+    <div id="found" hidden></div>
+  </div>
+  <div class="tools" id="tools"><button id="saveBtn" title="Save the calculation to the list (if it is already saved, update its entry)" hidden>Save</button><button id="listBtn" title="Saved calculations: open or close the list">List 0/5</button><span id="dirty"></span><span id="unwritten" class="w" hidden></span></div>
+  <div id="saved" hidden></div>
+  <div class="tools" id="note" hidden></div>
+  <div id="tabs" hidden><button class="rc tab" id="tab0" title="Tree: what is made, from what, with which recipes">Select</button><button class="rc tab" id="tab1" title="Total: what you need to have — raw materials and what is taken ready-made">Gather</button><button class="rc tab" id="tab2" title="What to craft: by station, in order">Craft</button><input id="find" placeholder="search" autocomplete="off" title="Keep only the rows whose name contains this text; Esc clears"><button class="rc" id="findX" title="Clear search" hidden>✕</button></div>
+  <div id="out"></div>
+</div>
+<div id="grip" title="Resize">◢</div>
+<div id="mm-frame"></div>
+<script src="../theme/frame.js"></script>
+<script src="../i18n.js"></script>
+<script src="../theme/icons.js"></script>
+<script src="calccore.js"></script>
+<script src="calc.js"></script>
+</body>
+</html>
