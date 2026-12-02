@@ -1,0 +1,1164 @@
+// Minimap header drawn over the map page (bitjita.com/map or bitcraftmap.com): resource search, buttons, the
+// settings menu, the experience line. Injected after every load of the map page; talks to the app through
+// window.pywebview.api and shares window.__mm with the other map-page scripts.
+(function () {
+  if (document.getElementById('mm-bar')) return;
+  const core = window.mmCore;
+  if (!core || window.top !== window || (location.protocol !== 'chrome-error:' && !core.siteOf(location.hostname)))
+    return;
+  const I18N = window.mmI18n,
+    T = I18N.t,
+    TH = I18N.th;
+  const BCM = core.siteOf(location.hostname) === 'bitcraftmap';
+  const lf = () => (BCM && typeof window.mmLeaflet === 'function' && window.mmLeaflet()) || null;
+  const $ = (id) => document.getElementById('mm-' + id);
+  const api = () => window.pywebview.api;
+  const MSG_SHORT = 4000,
+    MSG_LONG = 7000;
+  const FLASH_TTL = 20000;
+  const SEARCH_DEBOUNCE = 150;
+  const VIEW_REPORT_MS = 1000;
+  const GRIP_MS = 50;
+  const LAYERS_WATCH_MS = 2000;
+  const ZOOM_FIX_TICK_MS = 250,
+    ZOOM_FIX_MAX_MS = 8000;
+  // The hide button starts disabled and is enabled only after the app confirms that the global hotkey
+  // Ctrl+Shift+M is registered (setHotkeyState): it is the only way to bring a hidden window back, so
+  // with the key taken by another app the window would be gone for good.
+  const HK_TITLE = T('Hide (bring back: Ctrl+Shift+M)');
+  const HK_TAKEN = T(
+    'Ctrl+Shift+M is taken by another app — the “—” button is disabled: there would be no way to bring the hidden window back',
+  );
+
+  if (!window.__mmCssDone) {
+    window.__mmCssDone = true;
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(window.__MM_CSS || '');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch (e) {
+      const st = document.createElement('style');
+      st.textContent = window.__MM_CSS || '';
+      document.head.appendChild(st);
+    }
+  }
+
+  const bar = document.createElement('div');
+  bar.id = 'mm-bar';
+  bar.className = 'pywebview-drag-region';
+  bar.innerHTML =
+    '<div id="mm-searchBox"><input id="mm-q" placeholder="' +
+    TH('Search resources, creatures') +
+    '" title="' +
+    TH('Search: resource or creature (empty + Enter clears the selection)') +
+    '" autocomplete="off">' +
+    '<button id="mm-qx" type="button" title="' +
+    TH('Clear selection') +
+    '" hidden>✕</button><div id="mm-list" hidden></div></div>' +
+    '<button id="mm-follow" title="' +
+    TH('Follow the character') +
+    '">👁</button>' +
+    '<button id="mm-reset" title="' +
+    TH('Reset: window size, close map cards and panels, default zoom around the character (or the home point)') +
+    '">⟲</button>' +
+    '<button id="mm-price-btn" title="' +
+    TH(
+      'Item info: stats, recipes, prices. First open the item in the in-game Compendium and press the 🔗 link button at the top right',
+    ) +
+    '">ℹ️</button>' +
+    '<button id="mm-calc" title="' +
+    TH('Crafting calculator') +
+    '">🧮</button>' +
+    '<button id="mm-gear" title="' +
+    TH('Settings: nickname, region, map, opacity') +
+    '">⚙</button>' +
+    '<button id="mm-min" title="' +
+    TH('Ctrl+Shift+M is still being checked') +
+    '" disabled>—</button>' +
+    '<button id="mm-close" title="' +
+    TH('Close') +
+    '">✕</button>';
+  const menu = document.createElement('div');
+  menu.id = 'mm-menu';
+  menu.hidden = true;
+  menu.innerHTML =
+    '<div class="mm-ph"><span>' +
+    TH('Settings') +
+    '</span><button id="mm-menu-x" type="button" title="' +
+    TH('Close settings') +
+    '">✕</button></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Nickname') +
+    '</span><div id="mm-nickBox"><input id="mm-nick" placeholder="' +
+    TH('Nickname') +
+    '" autocomplete="off">' +
+    '<button id="mm-find" title="' +
+    TH('Find the player and show them on the map') +
+    '">🔍</button><div id="mm-players" hidden></div></div></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Region') +
+    '</span><select id="mm-region" title="' +
+    TH('Region whose resource nodes are shown') +
+    '"></select></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Map') +
+    '</span><div class="mm-btns"><button id="mm-site-bcm" type="button" data-site="bitcraftmap">bitcraftmap</button>' +
+    '<button id="mm-site-bj" type="button" data-site="bitjita">bitjita</button></div></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Opacity') +
+    '</span><div class="mm-btns" id="mm-alphas"></div></div>' +
+    '<label class="mm-row mm-check"><input id="mm-auto" type="checkbox"><span>' +
+    TH('Hide when the game is not the active window') +
+    '</span></label>' +
+    '<div class="mm-row"><span>' +
+    TH('Home') +
+    '</span><div class="mm-btns"><button id="mm-home-set" type="button" title="' +
+    TH('Remember the map center as the home point: ⟲ goes there when the character is offline') +
+    '">' +
+    TH('Set current view as home') +
+    '</button></div></div>' +
+    '<div class="mm-row"><span>' +
+    TH('My markets') +
+    '</span><div class="mm-btns" id="mm-markets" title="' +
+    TH('My markets: these regions are always in the ℹ️ price card and are highlighted') +
+    '"></div></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Calculator') +
+    '</span><label class="mm-check"><input id="mm-unpack" type="checkbox" title="' +
+    TH('The crafting calculator does not offer “package → item” recipes; the “pack” recipe is always there') +
+    '">' +
+    '<span>' +
+    TH('Hide reverse recipes (unpacking, dismantling)') +
+    '</span></label></div>' +
+    '<div class="mm-row"><span>' +
+    TH('Language') +
+    '</span><select id="mm-lang" title="' +
+    TH('Interface and game names language; the app restarts to apply it') +
+    '"></select></div>' +
+    '<div class="mm-row mm-resetrow" id="mm-resetrow"><button id="mm-reset-all" type="button">' +
+    TH('Reset everything to defaults') +
+    '</button></div>';
+  const price = document.createElement('div');
+  price.id = 'mm-price';
+  price.hidden = true;
+  const mk = (id, cls) => {
+    const d = document.createElement('div');
+    d.id = 'mm-' + id;
+    d.className = cls;
+    d.hidden = true;
+    return d;
+  };
+  const grip = document.createElement('div');
+  grip.id = 'mm-grip';
+  grip.title = T('Resize');
+  grip.textContent = '◢';
+  const notes = document.createElement('div');
+  notes.id = 'mm-notes';
+  const xpLine = mk('xp', 'mm-xp');
+  notes.append(xpLine, mk('fatal', 'mm-note'), mk('hk', 'mm-note'), mk('msg', 'mm-note'));
+  document.body.append(bar, menu, price, notes, grip);
+  ['keydown', 'keyup', 'keypress'].forEach((t) => {
+    bar.addEventListener(t, (e) => e.stopPropagation());
+    menu.addEventListener(t, (e) => e.stopPropagation());
+  });
+
+  let items = [],
+    sel = -1,
+    timer = null,
+    state = null,
+    searched = '',
+    quickOpen = false,
+    searching = null,
+    tier = 0,
+    grp = null;
+  let lastReported = '',
+    lastSent = 0,
+    lastSel = selection();
+  let msgTimer = null,
+    lastMsg = null;
+  const safe = async (p) => {
+    try {
+      return await p;
+    } catch (e) {
+      msg(T('Error: {error}', { error: (e && e.message) || e }));
+      return null;
+    }
+  };
+  function msg(t, ttl) {
+    clearTimeout(msgTimer);
+    $('msg').textContent = t || '';
+    $('msg').hidden = !t;
+    lastMsg = t ? { t, until: ttl ? Date.now() + ttl : 0, at: Date.now() } : null;
+    if (t && ttl) msgTimer = setTimeout(() => msg(''), ttl);
+  }
+  function keepMsg() {
+    try {
+      if (lastMsg) sessionStorage.setItem('mm-flash', JSON.stringify(lastMsg));
+    } catch (e) {}
+  }
+  function restoreMsg() {
+    try {
+      const f = JSON.parse(sessionStorage.getItem('mm-flash') || 'null');
+      sessionStorage.removeItem('mm-flash');
+      if (!f || !f.t || Date.now() - f.at > FLASH_TTL) return;
+      if (!f.until) msg(f.t);
+      else if (f.until > Date.now()) msg(f.t, f.until - Date.now());
+    } catch (e) {}
+  }
+  const done = () => safe(api().done_typing());
+
+  function selection() {
+    return BCM ? core.bcmSelection(location.search) : core.hashSelection(location.hash);
+  }
+  // The view is kept in bitjita units "zoom/N/E". For bitcraftmap it is converted from the Leaflet map:
+  // N = lat / 3, E = lng / 3 (hence * 3 and / 3 around getCenter / setView below), and the zoom is shifted
+  // by log2(0.03), because bitjita's scale is 0.03 * 2^zoom px per game unit and bitcraftmap's is 2^zoom.
+  function currentView() {
+    if (!BCM) return location.hash;
+    const m = lf();
+    if (!m) return '';
+    try {
+      const c = m.getCenter();
+      return core.bcmView(c.lat, c.lng, m.getZoom());
+    } catch (e) {
+      return '';
+    }
+  }
+
+  const bcmNames = new Map();
+  function rememberTrack(list) {
+    (Array.isArray(list) ? list : []).forEach((x) => {
+      if (x && x.name) bcmNames.set(x.kind + ':' + x.id, { name: String(x.name), tier: x.tier });
+    });
+  }
+  // bitcraftmap reads its address only at load. Selection and regions are changed through the page's
+  // own controls (bcmtrack.js); a view-only change moves the map; anything else, or a failure, reloads.
+  async function setUrlBcm(url, keepView) {
+    const m = lf();
+    if (keepView && m) {
+      const c = m.getCenter();
+      url = core.bcmWithView(url, c.lat / 3, c.lng / 3, m.getZoom());
+    }
+    const v = core.bcmViewOf(url),
+      want = new URL(url).search;
+    const plan = core.bcmPlan(location.search, want);
+    if (plan && !plan.same && m && window.mmBcmTrack) {
+      const r = await window.mmBcmTrack.apply(bcmNames, want);
+      if (!r.ok) safe(api().log_once('bitcraftmap: selection via the site failed — ' + r.why + ' (loading the page)'));
+      else {
+        if (!keepView && v) {
+          try {
+            m.setView([v.n * 3, v.e * 3], v.zoom);
+          } catch (e) {}
+        }
+        return;
+      }
+    } else if (plan && plan.same) {
+      if (m && v) {
+        try {
+          m.setView([v.n * 3, v.e * 3], v.zoom);
+        } catch (e) {}
+        return;
+      }
+      if (!v) return;
+    }
+    keepMsg();
+    location.replace(url);
+  }
+
+  function setUrl(r, keepView) {
+    if (!r) return;
+    if (r.track) rememberTrack(r.track);
+    if (r.error) {
+      msg(r.error, MSG_LONG);
+      return;
+    }
+    if (!core.isMapUrl(r.url)) return;
+    if (core.siteOfUrl(r.url) !== core.siteOf(location.hostname) || !core.isMapPage(location)) {
+      keepMsg();
+      location.href = r.url;
+      return;
+    }
+    if (BCM) return setUrlBcm(r.url, keepView);
+    let h = r.url.split('#')[1] || '';
+    if (keepView) h = core.withCurrentView(h, location.hash);
+    if (location.pathname !== '/map') {
+      location.href = r.url;
+      return;
+    }
+    const reload = core.liveKey(h) !== core.liveKey(location.hash);
+    location.replace('#' + h);
+    if (reload) {
+      keepMsg();
+      location.reload();
+    }
+  }
+  window.mmGo = (url) => setUrl({ url }, false);
+
+  function setTier(n) {
+    tier = n;
+    safe(api().set_search_tier(n));
+    if (quickText()) {
+      if (quickOpen) renderList();
+    } else runSearch();
+  }
+  // In translation keys such as 'All@@tiers' the part after "@@" is a note for translators (one English
+  // word, several meanings); it is part of the key and is never shown (see i18n.js).
+  function renderList() {
+    const l = $('list');
+    l.innerHTML = '';
+    if (items.length || searched || quickOpen) {
+      const row = document.createElement('div');
+      row.className = 'mm-tiers';
+      for (let n = 0; n <= 10; n++) {
+        const b = document.createElement('span');
+        b.textContent = n ? String(n) : T('All@@tiers');
+        if (n === tier) b.className = 'on';
+        b.onmousedown = (e) => {
+          e.preventDefault();
+          setTier(n);
+        };
+        row.appendChild(b);
+      }
+      if (grp && quickOpen) {
+        const g = document.createElement('span');
+        g.textContent = '⚓';
+        g.title = grp.label;
+        if (state && state.selected && state.selected_kind === 'grp') g.className = 'on';
+        g.onmousedown = (e) => {
+          e.preventDefault();
+          chooseItem(grp);
+        };
+        row.appendChild(g);
+      }
+      l.appendChild(row);
+    }
+    items.forEach((it, i) => {
+      const d = document.createElement('div');
+      d.textContent = (it.kind === 'grp' ? '⚓ ' : '') + it.label;
+      d.className = (i === sel ? 'sel' : '') + (it.kind === 'grp' ? ' mm-grp' : '');
+      d.onmousedown = (e) => {
+        e.preventDefault();
+        choose(i);
+      };
+      l.appendChild(d);
+    });
+    if (!items.length && searched) {
+      const d = document.createElement('div');
+      d.className = 'mm-empty';
+      d.textContent = tier ? T('No T{tier} results', { tier }) : T('Nothing found');
+      l.appendChild(d);
+    }
+    l.hidden = !items.length && !searched && !quickOpen;
+    $('qx').hidden = !$('q').value && !(state && state.selected);
+  }
+  function closeList() {
+    clearTimeout(timer);
+    timer = null;
+    items = [];
+    grp = null;
+    searched = '';
+    quickOpen = false;
+    renderList();
+  }
+  function quickText() {
+    const v = $('q').value.trim();
+    return !v || !!(state && state.selected && state.label && v === state.label);
+  }
+  async function showQuick() {
+    clearTimeout(timer);
+    timer = null;
+    const a = state ? await safe(api().quick()) : null,
+      r = Array.isArray(a) ? a : [];
+    if (!quickText() || document.activeElement !== $('q')) return;
+    grp = r.find((it) => it && it.kind === 'grp') || null;
+    items = r.filter((it) => it !== grp);
+    sel = -1;
+    searched = '';
+    quickOpen = true;
+    renderList();
+  }
+  function runSearch() {
+    clearTimeout(timer);
+    timer = null;
+    const q = $('q').value.trim(),
+      t = tier;
+    const p = (async () => {
+      const a = q && state ? await safe(api().search(q, t || null)) : null,
+        r = Array.isArray(a) ? a : [];
+      if ($('q').value.trim() !== q || t !== tier || document.activeElement !== $('q')) return;
+      items = r;
+      grp = null;
+      sel = -1;
+      searched = q;
+      quickOpen = false;
+      renderList();
+    })();
+    searching = p;
+    p.finally(() => {
+      if (searching === p) searching = null;
+    });
+    return p;
+  }
+  let selecting = 0;
+  async function withSelecting(fn) {
+    selecting++;
+    try {
+      await fn();
+    } finally {
+      selecting--;
+      lastSel = selection();
+    }
+  }
+  function choose(i) {
+    return chooseItem(items[i]);
+  }
+  async function chooseItem(it) {
+    if (!it) return;
+    $('q').value = it.label;
+    closeList();
+    msg('');
+    if (state) {
+      state.selected = true;
+      state.selected_kind = it.kind;
+      state.label = it.label;
+    }
+    await withSelecting(async () => {
+      const r = await safe(api().select(it.kind, it.id));
+      if (r && r.note) msg(r.note, MSG_LONG);
+      await setUrl(r, true);
+    });
+    renderList();
+    done();
+  }
+  async function clearSelection() {
+    $('q').value = '';
+    closeList();
+    if (state) {
+      state.selected = false;
+      state.selected_kind = '';
+      state.label = '';
+    }
+    renderList();
+    await withSelecting(async () => {
+      const r = await safe(api().select(null, null));
+      if (r && !r.error) msg(T('Selection cleared'), MSG_SHORT);
+      await setUrl(r, true);
+    });
+    done();
+  }
+  $('q').addEventListener('input', () => {
+    clearTimeout(timer);
+    if (!$('q').value.trim()) {
+      items = [];
+      sel = -1;
+      searched = '';
+      quickOpen = true;
+      renderList();
+      showQuick();
+      return;
+    }
+    timer = setTimeout(runSearch, SEARCH_DEBOUNCE);
+  });
+  $('q').addEventListener('keydown', async (e) => {
+    if (e.key === 'ArrowDown' && items.length) {
+      sel = (sel + 1) % items.length;
+      renderList();
+      e.preventDefault();
+    } else if (e.key === 'ArrowUp' && items.length) {
+      sel = (sel - 1 + items.length) % items.length;
+      renderList();
+      e.preventDefault();
+    } else if (e.key === 'Enter') {
+      if (e.repeat) return;
+      if (quickOpen && sel >= 0 && items[sel]) {
+        choose(sel);
+        return;
+      }
+      if (quickText()) {
+        if (!$('q').value.trim()) {
+          if (state && state.selected) clearSelection();
+        } else closeList();
+        return;
+      }
+      if (timer) await runSearch();
+      else if (searching) await searching;
+      if (searched !== $('q').value.trim()) return;
+      if (items.length) choose(sel < 0 ? 0 : sel);
+    } else if (e.key === 'Escape') {
+      closeList();
+      done();
+    }
+  });
+  $('q').addEventListener('focus', () => {
+    setTimeout(() => {
+      if (document.activeElement === $('q')) $('q').select();
+    }, 0);
+    if (quickText()) showQuick();
+    if (window.__mm.closePrice) window.__mm.closePrice();
+  });
+  $('q').addEventListener('blur', closeList);
+  $('qx').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    clearSelection();
+  });
+
+  $('region').addEventListener('change', async () => {
+    if (!state) return;
+    const r = +$('region').value;
+    state.region = r;
+    setUrl(await safe(api().set_region(r)), true);
+    done();
+  });
+
+  function afterFound(r) {
+    $('nick').value = r.name;
+    if (state) {
+      state.nick = r.name;
+      state.region = r.region;
+    }
+    if (r.region) $('region').value = r.region;
+    const name = r.name;
+    if (r.player === 'ok')
+      msg(
+        r.region_changed
+          ? T('Found: {name} — in {region}, switching region', { name, region: r.region_name })
+          : T('Found: {name}', { name }),
+        r.region_changed ? MSG_LONG : MSG_SHORT,
+      );
+    else if (r.player === 'error')
+      msg(T('Found: {name}, map not moved — {message}', { name, message: r.message }), MSG_LONG);
+    else if (r.player === 'inside')
+      msg(T('Found: {name} — inside a building or dungeon, map not moved', { name }), MSG_LONG);
+    else msg(T('Found: {name} — offline now, map not moved', { name }), MSG_LONG);
+    setUrl(r, !r.moved);
+    if (window.__mm.loadHere) window.__mm.loadHere();
+    closeMenu();
+    done();
+  }
+  let finding = false;
+  async function withFinding(fn) {
+    if (finding || !state) return;
+    finding = true;
+    $('find').disabled = true;
+    try {
+      await fn();
+    } finally {
+      finding = false;
+      $('find').disabled = false;
+    }
+  }
+  function showPlayers(opts) {
+    const p = $('players');
+    p.innerHTML = '';
+    opts.forEach((o) => {
+      const d = document.createElement('div');
+      d.textContent = o.name;
+      d.onmousedown = (e) => {
+        e.preventDefault();
+        p.hidden = true;
+        $('nick').value = o.name;
+        withFinding(async () => {
+          msg(T('Searching for {name}…', { name: o.name }));
+          const r = await safe(api().choose_player(o.id, o.name));
+          if (r && r.status === 'ok') afterFound(r);
+          else if (r && r.error) msg(r.error, MSG_LONG);
+          else if (r) msg('');
+        });
+      };
+      p.appendChild(d);
+    });
+    p.hidden = !opts.length;
+  }
+  const findNick = () =>
+    withFinding(async () => {
+      showPlayers([]);
+      const n = $('nick').value.trim();
+      if (!n) {
+        msg(T('Enter a nickname'));
+        return;
+      }
+      msg(T('Searching…'));
+      const r = await safe(api().find_player(n));
+      if (!r) return;
+      if (r.status === 'ok') afterFound(r);
+      else if (r.status === 'many') {
+        msg(T('Several found — pick a nickname from the list'));
+        showPlayers(r.options);
+      } else if (r.status === 'none') msg(T('Player “{name}” not found', { name: n }), MSG_LONG);
+      else if (r.status === 'busy') msg('');
+      else msg(r.message || T('Search failed'), MSG_LONG);
+    });
+  $('find').onclick = findNick;
+  $('nick').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.repeat) findNick();
+    else if (e.key === 'Escape') {
+      $('players').hidden = true;
+      done();
+    }
+  });
+  $('nick').addEventListener('blur', () => {
+    $('players').hidden = true;
+  });
+
+  $('follow').onclick = async () => {
+    if (!state) return;
+    const on = !state.follow;
+    const r = await safe(api().set_follow(on));
+    if (!r) return;
+    if (r.error) {
+      msg(r.error);
+      return;
+    }
+    state.follow = on;
+    $('follow').classList.toggle('on', on);
+    msg('');
+    const f = window.__mm.applyFollow;
+    if (f) f(r, on);
+    else setUrl(r, true);
+  };
+  const regionName = (id) => (((state && state.regions) || []).find((x) => x[0] === id) || [0, '?'])[1];
+  let resetting = false;
+  // Reset also closes what the map opened inside the small window: the layers panel by its own button, the
+  // selected point's card by an Escape keydown sent to the page (the map listens for it; this is a page
+  // event, not system input). bitcraftmap: Leaflet closes the popup, the panel has its own close button.
+  function closeInner() {
+    const S = window.__MM_SEL || {};
+    if (BCM) {
+      const m = lf();
+      if (m) {
+        try {
+          m.closePopup();
+        } catch (e) {}
+      }
+      const b = S.bcmClosePanel && document.querySelector(S.bcmClosePanel);
+      if (b) b.click();
+      if (window.__mm.bcmDismissDetail) window.__mm.bcmDismissDetail();
+      return;
+    }
+    const close = S.closePanel && document.querySelector(S.closePanel);
+    if (close) close.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  }
+  $('reset').onclick = async () => {
+    if (!state || resetting) return;
+    closeInner();
+    resetting = true;
+    $('reset').disabled = true;
+    try {
+      msg(state.nick ? T('Searching for {name}…', { name: state.nick }) : '');
+      const r = await safe(api().reset_view());
+      if (!r) return;
+      if (r.player === 'offline') msg(T('Player is offline — showing the home point'), MSG_LONG);
+      else if (r.player === 'error') msg(T('Showing the home point — {message}', { message: r.message }), MSG_LONG);
+      else if (r.player === 'inside')
+        msg(T('Character is inside a building or dungeon — showing the home point'), MSG_LONG);
+      else if (r.player === 'ok' && r.player_region && r.player_region !== r.region)
+        msg(
+          T('Player is in {region} — resource nodes are shown for {shown}', {
+            region: r.player_region_name,
+            shown: regionName(r.region),
+          }),
+          MSG_LONG,
+        );
+      else msg('');
+      setUrl(r, false);
+    } finally {
+      resetting = false;
+      $('reset').disabled = false;
+    }
+  };
+  let switching = false;
+  const curSite = BCM ? 'bitcraftmap' : 'bitjita';
+  async function switchSite(next) {
+    if (!state || switching || next === curSite) return;
+    switching = true;
+    menu.querySelectorAll('[data-site]').forEach((b) => {
+      b.disabled = true;
+    });
+    try {
+      const v = currentView();
+      if (v) await safe(api().report_view(v));
+      const r = await safe(api().set_site(next));
+      if (r) setUrl(r, false);
+    } finally {
+      switching = false;
+      menu.querySelectorAll('[data-site]').forEach((b) => {
+        b.disabled = false;
+      });
+    }
+  }
+  menu.querySelectorAll('[data-site]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.site === curSite);
+    b.onclick = () => switchSite(b.dataset.site);
+  });
+  function showAuto(on) {
+    $('auto').checked = !!on;
+    $('auto').title = on
+      ? T('Only with the game: the minimap hides when the game is not the active window')
+      : T('Always shown');
+  }
+  $('auto').onchange = async () => {
+    if (!state) return;
+    const on = await safe(api().set_auto_hide($('auto').checked));
+    if (on == null) {
+      showAuto(state.auto_hide);
+      return;
+    }
+    state.auto_hide = on;
+    showAuto(on);
+    msg(
+      on ? T('The minimap will hide when the game is not the active window') : T('The minimap is always shown'),
+      4000,
+    );
+  };
+  function showUnpack(on) {
+    $('unpack').checked = on !== false;
+  }
+  $('unpack').onchange = async () => {
+    if (!state) return;
+    const r = await safe(api().set_calc_hide_unpack($('unpack').checked));
+    if (r !== true && r !== false) {
+      showUnpack(state.calc_hide_unpack);
+      if (r && r.error) msg(r.error, MSG_LONG);
+      return;
+    }
+    state.calc_hide_unpack = r;
+    showUnpack(r);
+  };
+  for (const [code, name] of I18N.langs()) {
+    const o = document.createElement('option');
+    o.value = code;
+    o.textContent = name;
+    $('lang').append(o);
+  }
+  $('lang').value = I18N.lang();
+  $('lang').onchange = async () => {
+    const r = await safe(api().set_lang($('lang').value));
+    if (!(r && r.restart)) {
+      $('lang').value = (r && r.lang) || I18N.lang();
+      if (r && r.error) msg(r.error, MSG_LONG);
+    }
+  };
+  const ALPHAS = [100, 85, 70, 55];
+  function showAlpha(a) {
+    menu.querySelectorAll('[data-alpha]').forEach((b) => b.classList.toggle('on', +b.dataset.alpha === a));
+  }
+  ALPHAS.forEach((a) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.alpha = a;
+    b.textContent = a;
+    b.title = T('Window opacity: {a}%', { a });
+    b.onclick = async () => {
+      const r = await safe(api().set_alpha(a));
+      if (r == null) return;
+      if (r.error) {
+        msg(r.error, MSG_LONG);
+        return;
+      }
+      if (state) state.alpha = r;
+      showAlpha(r);
+    };
+    $('alphas').appendChild(b);
+  });
+
+  $('home-set').onclick = async () => {
+    if (!state) return;
+    const v = currentView();
+    if (!v) {
+      msg(T('The map is not ready yet — view unknown'), MSG_SHORT);
+      return;
+    }
+    const r = await safe(api().set_home(v));
+    if (!r) return;
+    if (r.error || !Array.isArray(r.home)) {
+      msg(r.error || T('Home point not saved'), MSG_LONG);
+      return;
+    }
+    state.home = r.home;
+    msg(T('Home point: N {n}, E {e}', { n: r.home[0], e: r.home[1] }), MSG_SHORT);
+  };
+  const myMarkets = () => (state && Array.isArray(state.my_markets) ? state.my_markets : []);
+  function showMarkets() {
+    menu
+      .querySelectorAll('[data-market]')
+      .forEach((b) => b.classList.toggle('on', myMarkets().includes(+b.dataset.market)));
+  }
+  let marketsBusy = false;
+  async function toggleMarket(id) {
+    if (!state || marketsBusy) return;
+    marketsBusy = true;
+    try {
+      const cur = myMarkets();
+      const r = await safe(api().set_my_markets(cur.includes(id) ? cur.filter((x) => x !== id) : cur.concat(id)));
+      if (!r) return;
+      if (r.error || !Array.isArray(r.my_markets)) {
+        msg(r.error || T('My markets not saved'), MSG_LONG);
+        return;
+      }
+      state.my_markets = r.my_markets;
+      showMarkets();
+    } finally {
+      marketsBusy = false;
+    }
+  }
+
+  function placeNotes() {
+    const open = !menu.hidden ? menu : !price.hidden ? price : null;
+    notes.style.top = open ? Math.ceil(open.getBoundingClientRect().bottom + 2) + 'px' : '';
+  }
+  window.addEventListener('resize', placeNotes);
+  function resetRow(ask) {
+    const row = menu.querySelector('#mm-resetrow');
+    if (!row) return;
+    row.textContent = '';
+    if (!ask) {
+      const b = el('button', null, T('Reset everything to defaults'));
+      b.id = 'mm-reset-all';
+      b.type = 'button';
+      b.onclick = () => resetRow(true);
+      row.append(b);
+      return;
+    }
+    const t = el(
+      'span',
+      'mm-ask',
+      T(
+        'Are you sure? Nickname, window position, home, markets and all settings will be reset, and the app will restart.',
+      ),
+    );
+    const yes = el('button', null, T('Yes')),
+      no = el('button', null, T('No'));
+    yes.type = no.type = 'button';
+    yes.onclick = () => {
+      yes.disabled = no.disabled = true;
+      Promise.resolve(safe(api().reset_all())).then(
+        () => resetRow(false),
+        () => resetRow(false),
+      );
+    };
+    no.onclick = () => resetRow(false);
+    row.append(t, yes, no);
+  }
+  function closeMenu() {
+    resetRow(false);
+    menu.hidden = true;
+    $('gear').classList.remove('on');
+    $('players').hidden = true;
+    placeNotes();
+  }
+  $('menu-x').onclick = closeMenu;
+  $('gear').onclick = () => {
+    if (!menu.hidden) {
+      closeMenu();
+      return;
+    }
+    if (window.__mm.closePrice) window.__mm.closePrice();
+    menu.hidden = false;
+    $('gear').classList.add('on');
+    placeNotes();
+  };
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (menu.hidden || menu.contains(e.target) || $('gear').contains(e.target)) return;
+      closeMenu();
+    },
+    true,
+  );
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Escape') return;
+      if (!menu.hidden) closeMenu();
+      if (!price.hidden && window.__mm.closePrice) window.__mm.closePrice();
+    },
+    true,
+  );
+
+  const fmtN = core.fmtNum;
+  const el = (tag, cls, text) => {
+    const d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (text != null) d.textContent = text;
+    return d;
+  };
+  resetRow(false);
+
+  const XP_POLL_MS = 2000;
+  const fmtEta = (sec) => {
+    const m = Math.max(1, Math.round(sec / 60));
+    return m < 60 ? T('{m} min', { m }) : T('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 });
+  };
+  function showXp(x) {
+    if (!x) {
+      xpLine.hidden = true;
+      return;
+    }
+    const p = { name: x.name, gain: fmtN(x.gain), rate: fmtN(x.per_hour), level: x.level + 1 };
+    let t;
+    if (x.to_next == null) t = T('{name} +{gain} · {rate}/h', p);
+    else if (x.eta_s == null) t = T('{name} +{gain} · {rate}/h · to lvl {level}', p);
+    else t = T('{name} +{gain} · {rate}/h · to lvl {level} ≈ {eta}', Object.assign(p, { eta: fmtEta(x.eta_s) }));
+    xpLine.textContent = t;
+    xpLine.hidden = false;
+  }
+  let xpBusy = false;
+  async function pollXp() {
+    if (xpBusy || document.visibilityState !== 'visible') return;
+    xpBusy = true;
+    try {
+      showXp(await api().xp());
+    } catch (e) {
+      showXp(null);
+    } finally {
+      xpBusy = false;
+    }
+  }
+  $('calc').onclick = async () => {
+    const r = await safe(api().open_calc());
+    if (r && r.error) msg(r.error, MSG_SHORT);
+  };
+  $('min').onclick = async () => {
+    if ($('min').disabled) return;
+    const r = await safe(api().hide());
+    if (r && r.error) msg(r.error, MSG_LONG);
+  };
+  $('close').onclick = async () => {
+    try {
+      await Promise.race([watchColors(), new Promise((r) => setTimeout(r, 1500))]);
+    } catch (e) {}
+    api().close();
+  };
+
+  window.setHotkeyState = (ok) => {
+    $('hk').textContent = ok ? '' : HK_TAKEN;
+    $('hk').hidden = ok;
+    $('min').disabled = !ok;
+    $('min').title = ok ? HK_TITLE : HK_TAKEN;
+  };
+  window.showFatal = (text) => {
+    $('fatal').textContent = text || '';
+    $('fatal').hidden = !text;
+  };
+
+  function watchView() {
+    const h = currentView(),
+      s = selection();
+    const loading = BCM && (!window.mmSplash || window.mmSplash.visible);
+    if (!selecting && !loading && !(window.mmBcmTrack && window.mmBcmTrack.busy)) {
+      if (lastSel && !s && state && state.selected) {
+        state.selected = false;
+        state.selected_kind = '';
+        state.label = '';
+        $('q').value = '';
+        renderList();
+        safe(api().select(null, null));
+      }
+      lastSel = s;
+    }
+    if (!h || !zoomFixed) return;
+    if (h === lastReported || Date.now() - lastSent < VIEW_REPORT_MS) return;
+    lastReported = h;
+    lastSent = Date.now();
+    safe(api().report_view(h));
+  }
+  window.addEventListener('hashchange', watchView);
+  setInterval(watchView, VIEW_REPORT_MS);
+
+  let sentLayers = null;
+  function watchLayers() {
+    if (!BCM) return;
+    let raw, base;
+    try {
+      raw = localStorage.getItem('activeLayers');
+      base = localStorage.getItem('activeBaseLayer') || '';
+    } catch (e) {
+      return;
+    }
+    if (raw === null) return;
+    const key = raw + '|' + base;
+    if (key === sentLayers) return;
+    let layers;
+    try {
+      layers = JSON.parse(raw);
+    } catch (e) {
+      return;
+    }
+    if (!Array.isArray(layers)) return;
+    sentLayers = key;
+    safe(
+      api().save_bcm_layers(
+        layers.filter((x) => typeof x === 'string'),
+        base === 'game' || base === 'terrain' ? base : '',
+      ),
+    );
+  }
+  if (BCM) setInterval(watchLayers, LAYERS_WATCH_MS);
+
+  let sentColors = null;
+  async function watchColors() {
+    if (BCM) return;
+    let colors;
+    try {
+      colors = (JSON.parse(localStorage.getItem('bitjita-map:v1')) || {}).plotColors;
+    } catch (e) {
+      return;
+    }
+    if (!colors || typeof colors !== 'object' || Array.isArray(colors)) return;
+    const key = JSON.stringify(colors);
+    if (key === sentColors) return;
+    sentColors = key;
+    await safe(api().save_bj_colors(colors));
+  }
+  if (!BCM) {
+    setInterval(watchColors, 5000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') watchColors();
+    });
+    window.addEventListener('pagehide', watchColors);
+  }
+
+  // bitcraftmap zoom fix after load. The site flies to the address view, but with follow on every player
+  // position re-centers the map at the current zoom, so the zoom can get stuck halfway (observed). When the
+  // zoom has not changed for two checks in a row, the address zoom is set once; until then the view is not
+  // reported to the app. If the user touches the map first, nothing is overridden.
+  let zoomFixed = !BCM;
+  (function fixZoom() {
+    if (!BCM) return;
+    const want = core.bcmViewOf(location.href),
+      t0 = Date.now();
+    if (!want) {
+      zoomFixed = true;
+      return;
+    }
+    const touched = () => {
+      zoomFixed = true;
+    };
+    for (const ev of ['wheel', 'pointerdown', 'keydown'])
+      window.addEventListener(
+        ev,
+        (e) => {
+          if (e.isTrusted) touched();
+        },
+        { capture: true, once: true },
+      );
+    let last = null,
+      still = 0;
+    const timer = setInterval(() => {
+      const m = lf();
+      if (zoomFixed || Date.now() - t0 > ZOOM_FIX_MAX_MS) {
+        zoomFixed = true;
+        clearInterval(timer);
+        return;
+      }
+      if (!m || !window.mmSplash || window.mmSplash.visible) return;
+      let z;
+      try {
+        z = m.getZoom();
+      } catch (e) {
+        return;
+      }
+      still = z === last ? still + 1 : 0;
+      last = z;
+      if (still < 2) return;
+      try {
+        if (Math.abs(z - want.zoom) > 0.05) m.setZoom(want.zoom, { animate: false });
+      } catch (e) {}
+      zoomFixed = true;
+      clearInterval(timer);
+    }, ZOOM_FIX_TICK_MS);
+  })();
+
+  (function () {
+    let start = null,
+      last = 0;
+    const stop = () => {
+      start = null;
+    };
+    grip.style.display = 'block';
+    grip.addEventListener('pointerdown', async (e) => {
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      start = { x: e.screenX, y: e.screenY, size: null };
+      const cur = start;
+      const size = await safe(api().window_size());
+      if (start === cur && size) cur.size = size;
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      if (e.buttons === 0) {
+        stop();
+        return;
+      }
+      if (!start.size) return;
+      const n = Date.now();
+      if (n - last < GRIP_MS) return;
+      last = n;
+      safe(api().resize_to(start.size[0] + e.screenX - start.x, start.size[1] + e.screenY - start.y));
+    });
+    grip.addEventListener('pointerup', stop);
+    grip.addEventListener('pointercancel', stop);
+    grip.addEventListener('lostpointercapture', stop);
+  })();
+
+  window.__mm = {
+    api,
+    safe,
+    msg,
+    $,
+    setUrl,
+    applyFollow: null,
+    bcmDismissDetail: null,
+    lf,
+    bcm: BCM,
+    get state() {
+      return state;
+    },
+    loadHere: null,
+    el,
+    closeMenu,
+    placeNotes,
+    price,
+    closePrice: null,
+  };
+
+  async function init() {
+    state = await safe(api().state());
+    if (!state) return;
+    rememberTrack(state.track);
+    state.regions.forEach(([id, name]) => {
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = name;
+      $('region').appendChild(o);
+    });
+    $('region').value = state.region;
+    $('nick').value = state.nick;
+    state.regions.forEach(([id, name]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.market = id;
+      b.textContent = name;
+      b.onclick = () => toggleMarket(id);
+      $('markets').appendChild(b);
+    });
+    showMarkets();
+    $('follow').classList.toggle('on', state.follow);
+    showAlpha(state.alpha);
+    showAuto(!!state.auto_hide);
+    showUnpack(state.calc_hide_unpack);
+    tier = +state.search_tier || 0;
+    if (state.label) $('q').value = state.label;
+    if (state.hotkey_checked) window.setHotkeyState(!!state.hotkey_ok);
+    if (state.fatal) window.showFatal(state.fatal);
+    renderList();
+    restoreMsg();
+    pollXp();
+    setInterval(pollXp, XP_POLL_MS);
+    if (window.__mm.loadHere) window.__mm.loadHere();
+  }
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.state) init();
+  else window.addEventListener('pywebviewready', init, { once: true });
+})();

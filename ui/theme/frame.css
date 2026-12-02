@@ -1,0 +1,21 @@
+#mm-frame, #mm-frame * { box-sizing: border-box; }
+#mm-frame { position: fixed; inset: 0; z-index: 2147483100; pointer-events: none; border: 5px solid var(--mm-panel);
+  box-shadow: inset 0 0 0 1px var(--mm-map-line); }
+#mm-frame::before { content: ""; position: absolute; inset: -4px; border: 2px solid var(--mm-frame-line); }
+#mm-frame::after { content: ""; position: absolute; inset: -5px; border: 1px solid var(--mm-frame-edge); }
+#mm-frame i { position: absolute; display: block; }
+#mm-frame .mm-c { width: 18px; height: 18px; z-index: 1; }
+#mm-frame .mm-c svg { display: block; width: 18px; height: 18px; }
+#mm-frame .mm-c1 { fill: var(--mm-panel); }
+#mm-frame .mm-c2 { fill: var(--mm-frame-edge); }
+#mm-frame .mm-c3 { fill: none; stroke: var(--mm-frame-line); }
+#mm-frame .mm-c4 { fill: none; stroke: var(--mm-bronze2); }
+#mm-frame .mm-tl { left: -5px; top: -5px; }
+#mm-frame .mm-tr { right: -5px; top: -5px; transform: scaleX(-1); }
+#mm-frame .mm-bl { left: -5px; bottom: -5px; transform: scaleY(-1); }
+#mm-frame .mm-br { right: -5px; bottom: -5px; transform: scale(-1); }
+#mm-frame .mm-sep { left: -4px; right: -4px; height: 2px; background: var(--mm-frame-line); }
+#mm-frame .mm-sep::before, #mm-frame .mm-sep::after { content: ""; position: absolute; top: -2px; width: 6px; height: 6px;
+  background: var(--mm-bronze); transform: rotate(45deg); }
+#mm-frame .mm-sep::before { left: 1px; }
+#mm-frame .mm-sep::after { right: 1px; }

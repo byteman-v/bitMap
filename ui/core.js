@@ -1,0 +1,382 @@
+// Pure minimap functions (no DOM): map addresses of both sites (bitjita, bitcraftmap), game coordinates to
+// pixels, trail dots, formatting. Shared module: window.mmCore in the map page, module.exports in node.
+(function (root) {
+  // The bitjita map reads live/pid/follow from the address only once, at page load: when they change, the
+  // page has to be reloaded (a view or selection change does not need that).
+  const LIVE_KEYS = ['live', 'pid', 'follow'];
+  const SQ = Math.sqrt(3) / 2;
+  const STEP_PX = 7;
+  const HEAD_SKIP_PX = 8;
+  const MAP_URL = /^https:\/\/bitjita\.com\/map[?#]/;
+  const BCM_URL = /^https:\/\/bitcraftmap\.com\/(\?|$)/;
+  const BJ_HOST = /(^|\.)bitjita\.com$/,
+    BCM_HOST = /(^|\.)bitcraftmap\.com$/;
+  const VIEW = /^-?[\d.]+\/-?[\d.]+\/-?[\d.]+$/;
+
+  const parts = (h) =>
+    String(h || '')
+      .replace(/^#/, '')
+      .split('&')
+      .filter(Boolean);
+
+  const liveKey = (h) =>
+    parts(h)
+      .filter((p) => LIVE_KEYS.includes(p.split('=')[0]))
+      .sort()
+      .join('&');
+
+  const hashSelection = (h) => parts(h).find((p) => /^(res|mob)=/.test(p)) || '';
+
+  const isMapUrl = (u) => MAP_URL.test(String(u || '')) || BCM_URL.test(String(u || ''));
+
+  const siteOf = (host) =>
+    BCM_HOST.test(String(host || '')) ? 'bitcraftmap' : BJ_HOST.test(String(host || '')) ? 'bitjita' : '';
+  function siteOfUrl(u) {
+    try {
+      const x = new URL(String(u));
+      return x.protocol === 'https:' ? siteOf(x.hostname) : '';
+    } catch (e) {
+      return '';
+    }
+  }
+  function isMapPage(loc) {
+    const s = siteOf(loc && loc.hostname);
+    return s === 'bitcraftmap' ? loc.pathname === '/' : s === 'bitjita' && loc.pathname === '/map';
+  }
+
+  // bitcraftmap is a Leaflet map: latitude = game z, longitude = game x; map coordinates N = lat / 3,
+  // E = lng / 3. Its scale is 2^zoom px per game unit, bitjita's is 0.03 * 2^zoom, so the same scale is
+  // bitjita zoom + log2(0.03). The app stores a view in bitjita units ("zoom/N/E").
+  const BCM_ZOOM_SHIFT = Math.log2(0.03);
+  const BCM_VIEW_KEYS = ['center', 'zoom'];
+  const bcmParams = (search) => [...new URLSearchParams(String(search || ''))];
+  const bcmView = (lat, lng, zoom) =>
+    `${(zoom - BCM_ZOOM_SHIFT).toFixed(1)}/${Math.round(lat / 3)}/${Math.round(lng / 3)}`;
+  function bcmSelection(search) {
+    const p = bcmParams(search).find(([k, v]) => (k === 'resourceId' || k === 'enemyId') && v);
+    return p ? p[0] + '=' + p[1] : '';
+  }
+  const BCM_SITE_KEYS = ['regionId', 'resourceId', 'enemyId'];
+  function bcmPlan(cur, want) {
+    const rest = (s) =>
+      bcmParams(s)
+        .filter(([k]) => !BCM_SITE_KEYS.includes(k) && !BCM_VIEW_KEYS.includes(k))
+        .map(([k, v]) => k + '=' + v)
+        .sort()
+        .join('&');
+    if (rest(cur) !== rest(want)) return null;
+    const ids = (s, key) => {
+      const v = new URLSearchParams(String(s || '')).get(key);
+      if (!v) return [];
+      const a = v.split(',');
+      return a.every((x) => /^\d+$/.test(x)) ? [...new Set(a.map(Number))] : null;
+    };
+    const diff = (key) => {
+      const c = ids(cur, key),
+        w = ids(want, key);
+      if (!c || !w) return null;
+      return { add: w.filter((x) => !c.includes(x)), remove: c.filter((x) => !w.includes(x)) };
+    };
+    const res = diff('resourceId'),
+      mob = diff('enemyId'),
+      reg = diff('regionId');
+    if (!res || !mob || !reg) return null;
+    const wantAll = ids(want, 'regionId').length === 0,
+      curAll = ids(cur, 'regionId').length === 0;
+    const regions = wantAll
+      ? { add: [], remove: [], all: !curAll }
+      : { add: reg.add, remove: curAll ? [] : reg.remove, all: false };
+    const same =
+      !regions.all &&
+      !regions.add.length &&
+      !regions.remove.length &&
+      !res.add.length &&
+      !res.remove.length &&
+      !mob.add.length &&
+      !mob.remove.length;
+    return { regions, res, mob, same };
+  }
+  function bcmViewOf(url) {
+    try {
+      const q = new URL(String(url)).searchParams,
+        c = (q.get('center') || '').split(',').map(Number),
+        z = q.get('zoom');
+      return c.length === 2 && c.every(Number.isFinite) && z !== null && Number.isFinite(+z)
+        ? { n: c[0], e: c[1], zoom: +z }
+        : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function bcmWithView(url, n, e, zoom) {
+    const u = new URL(String(url));
+    u.searchParams.set('center', Math.round(n) + ',' + Math.round(e));
+    u.searchParams.set('zoom', (+zoom).toFixed(1));
+    return u.href.replace(/%2C/g, ',');
+  }
+
+  function withCurrentView(newHash, curHash) {
+    const cur = parts(curHash)[0] || '';
+    if (!VIEW.test(cur)) return String(newHash || '').replace(/^#/, '');
+    const rest = parts(newHash)
+      .filter((p) => p.includes('='))
+      .join('&');
+    return cur + (rest ? '&' + rest : '');
+  }
+
+  function followHash(gx, gz, zoom, curHash) {
+    const rest = parts(curHash).filter((p) => p.includes('='));
+    return [`${+(+zoom).toFixed(1)}/${Math.round(gz / 3)}/${Math.round(gx / 3)}`, ...rest].join('&');
+  }
+
+  const zoomOf = (cam) => Math.log2(cam.scale / 0.03);
+
+  // Camera from the address "#zoom/N/E": scale = 0.03 * 2^zoom; world x = E * 3, y = N * 3 * sqrt(3)/2.
+  // The map rounds N/E down, hence +0.5 and an error of up to half a cell.
+  function camFromHash(h) {
+    const m = /^#?(-?[\d.]+)\/(-?\d+)\/(-?\d+)/.exec(String(h || ''));
+    return m ? { scale: 0.03 * Math.pow(2, +m[1]), x: (+m[3] + 0.5) * 3, y: (+m[2] + 0.5) * 3 * SQ } : null;
+  }
+
+  // Camera from the WebGL uniforms captured by camhook.js: uOriginRel = world/2 - center, uToClip =
+  // 2 * scale / width. World size is 400 * 32 * 3 along x and that times sqrt(3)/2 along y. W is the canvas
+  // width in CSS px, so the scale comes out in CSS px like the trail layer.
+  const WORLD = 400 * 32 * 3;
+  function camFromGl(g, W) {
+    if (!g || !(g.kx > 0) || !(W > 0) || ![g.ox, g.oy, g.kx].every(Number.isFinite)) return null;
+    return { scale: (g.kx * W) / 2, x: WORLD / 2 - g.ox, y: (WORLD * SQ) / 2 - g.oy };
+  }
+
+  const CAM_TOL = 6,
+    CAM_SCALE_TOL = 0.06;
+  const camsAgree = (a, b) =>
+    !!a &&
+    !!b &&
+    Math.abs(a.x - b.x) <= CAM_TOL &&
+    Math.abs(a.y - b.y) <= CAM_TOL &&
+    Math.abs(a.scale / b.scale - 1) <= CAM_SCALE_TOL;
+
+  const project = (points, cam, W, H) =>
+    points.map(([gx, gz]) => [(gx - cam.x) * cam.scale + W / 2, (cam.y - gz * SQ) * cam.scale + H / 2]);
+
+  function stepDots(xy, spacing = STEP_PX, skip = HEAD_SKIP_PX) {
+    const out = [];
+    if (xy.length < 2) return out;
+    let total = 0;
+    for (let i = 1; i < xy.length; i++) total += Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]);
+    let walked = 0;
+    for (let i = 1; i < xy.length; i++) {
+      const [ax, ay] = xy[i - 1],
+        [bx, by] = xy[i],
+        len = Math.hypot(bx - ax, by - ay);
+      for (let d = (spacing - (walked % spacing)) % spacing; d < len; d += spacing) {
+        const f = d / len;
+        out.push([ax + (bx - ax) * f, ay + (by - ay) * f, (walked + d) / (total || 1)]);
+      }
+      walked += len;
+    }
+    const [hx, hy] = xy[xy.length - 1];
+    return out.filter(([x, y]) => Math.hypot(hx - x, hy - y) >= skip);
+  }
+
+  function heading(xy, minPx = 4) {
+    if (!xy || xy.length < 2) return null;
+    const [hx, hy] = xy[xy.length - 1];
+    for (let i = xy.length - 2; i >= 0; i--) {
+      const dx = hx - xy[i][0],
+        dy = hy - xy[i][1];
+      if (Math.hypot(dx, dy) >= minPx) return Math.atan2(dy, dx);
+    }
+    return null;
+  }
+  function arrowPoints(x, y, angle, gap, len, w) {
+    const c = Math.cos(angle),
+      s = Math.sin(angle),
+      bx = x + c * gap,
+      by = y + s * gap;
+    return [
+      [bx + c * len, by + s * len],
+      [bx + (s * w) / 2, by - (c * w) / 2],
+      [bx - (s * w) / 2, by + (c * w) / 2],
+    ];
+  }
+
+  const T = (s, p) =>
+    root.mmI18n
+      ? root.mmI18n.t(s, p)
+      : s.split('@@')[0].replace(/\{(\w+)\}/g, (m, k) => (p && k in p ? String(p[k]) : m));
+
+  const numSep = () => (root.mmI18n && root.mmI18n.lang() === 'ru' ? ' ' : ',');
+  const fmtNum = (n) =>
+    n == null || !isFinite(n) ? '—' : String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, numSep());
+
+  function groupUses(uses) {
+    const groups = [],
+      byKey = new Map();
+    for (const u of uses || []) {
+      if (!u) continue;
+      const skill = u.skill ? u.skill + (u.level != null ? ' ' + u.level : '') : '';
+      const station = u.station ? u.station + (u.tier ? ' T' + u.tier : '') : '';
+      const key = [u.skill || '', u.level == null ? '' : u.level, u.station || '', u.tier || ''].join('');
+      let g = byKey.get(key);
+      if (!g) {
+        g = {
+          head: [skill, station].filter(Boolean).join(' · '),
+          skill: u.skill || null,
+          level: u.level == null ? null : u.level,
+          station: u.station || null,
+          tier: u.tier || null,
+          rows: [],
+        };
+        Object.defineProperty(g, 'seen', { value: new Set() });
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      const odd = (q) => q != null && q !== 1;
+      const qtyNote =
+        odd(u.out_qty) || odd(u.need_qty)
+          ? T('×{out} ← {need} pcs', { out: fmtNum(u.out_qty), need: fmtNum(u.need_qty) })
+          : '';
+      const ch = typeof u.chance === 'number' && u.chance < 1 ? fmtChance(u.chance) : '';
+      const row = { out: u.out || '?', note: [qtyNote, ch].filter(Boolean).join(' · ') };
+      const dup =
+        (u.out_kind == null ? '' : u.out_kind) +
+        '|' +
+        (u.out_id == null ? '' : u.out_id) +
+        '|' +
+        row.out +
+        '|' +
+        row.note;
+      if (g.seen.has(dup)) continue;
+      g.seen.add(dup);
+      if (u.ref !== undefined) row.ref = u.ref;
+      g.rows.push(row);
+    }
+    return groups;
+  }
+
+  const SKILL_KEYS = {
+    'Учёный': 'scholar',
+    'Scholar': 'scholar',
+    'Земледелие': 'farming',
+    'Farming': 'farming',
+    'Кулинария': 'cooking',
+    'Cooking': 'cooking',
+    'Кожевничество': 'leatherworking',
+    'Leatherworking': 'leatherworking',
+    'Лесное дело': 'forestry',
+    'Forestry': 'forestry',
+    'Строительство': 'construction',
+    'Construction': 'construction',
+    'Собирательство': 'foraging',
+    'Foraging': 'foraging',
+    'Рыболовство': 'fishing',
+    'Fishing': 'fishing',
+    'Горное дело': 'mining',
+    'Mining': 'mining',
+    'Каменное дело': 'masonry',
+    'Masonry': 'masonry',
+    'Кузнечное дело': 'smithing',
+    'Smithing': 'smithing',
+    'Плотничество': 'carpentry',
+    'Carpentry': 'carpentry',
+    'Портняжное дело': 'tailoring',
+    'Tailoring': 'tailoring',
+    'Охота': 'hunting',
+    'Hunting': 'hunting',
+    'Приручение': 'taming',
+    'Taming': 'taming',
+    'Мореходство': 'sailing',
+    'Sailing': 'sailing',
+    'Торговля': 'merchanting',
+    'Merchanting': 'merchanting',
+    'Истребитель': 'slayer',
+    'Slayer': 'slayer',
+    'Сбор Hexite': 'hexite',
+    'Hexite Gathering': 'hexite',
+    'ЛЮБОЙ': 'any',
+    'ANY': 'any',
+  };
+  const SKILL_FALLBACKS = 8;
+  const skillVar = (key) => 'var(--mm-skill-' + key + ')';
+  function skillColor(name) {
+    if (!name) return skillVar('any');
+    const n = String(name);
+    if (Object.prototype.hasOwnProperty.call(SKILL_KEYS, n)) return skillVar(SKILL_KEYS[n]);
+    let h = 0;
+    for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+    return skillVar('x' + ((h % SKILL_FALLBACKS) + 1));
+  }
+
+  function fmtChance(p) {
+    if (typeof p !== 'number' || !isFinite(p) || p >= 1) return '';
+    const pct = p * 100;
+    const v = pct >= 1 ? Math.min(Math.round(pct * 10) / 10, 99.9) : Number(pct.toPrecision(2));
+    return T('{v}%', { v: String(v).replace('.', T('.@@decimal')) });
+  }
+
+  function pushHistory(list, entry, max = 30) {
+    return [...(list || []), entry].slice(-max);
+  }
+
+  const PLOT_KEY = /^(res-node|mob-spawn)\/\d{1,12}$/,
+    PLOT_COLOR = /^#[0-9a-f]{6}$/;
+  function plotColors(obj) {
+    const out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (PLOT_KEY.test(k) && typeof v === 'string' && PLOT_COLOR.test(v.toLowerCase())) out[k] = v.toLowerCase();
+    }
+    return out;
+  }
+  const mergePlotColors = (stored, defaults, user) => ({
+    ...plotColors(defaults),
+    ...plotColors(stored),
+    ...plotColors(user),
+  });
+
+  function switchOn(el) {
+    if (!el || typeof el.getAttribute !== 'function') return null;
+    const a = el.getAttribute('aria-checked'),
+      d = el.getAttribute('data-state');
+    if (a === 'true') return true;
+    if (a === 'false') return false;
+    if (d === 'checked') return true;
+    if (d === 'unchecked') return false;
+    return null;
+  }
+
+  const api = {
+    switchOn,
+    mergePlotColors,
+    liveKey,
+    hashSelection,
+    isMapUrl,
+    siteOf,
+    siteOfUrl,
+    isMapPage,
+    bcmView,
+    bcmPlan,
+    bcmSelection,
+    bcmViewOf,
+    bcmWithView,
+    withCurrentView,
+    camFromHash,
+    camFromGl,
+    camsAgree,
+    fmtNum,
+    groupUses,
+    skillColor,
+    fmtChance,
+    pushHistory,
+    followHash,
+    zoomOf,
+    project,
+    stepDots,
+    heading,
+    arrowPoints,
+  };
+  if (typeof module === 'object' && module && module.exports && typeof window === 'undefined') module.exports = api;
+  else root.mmCore = api;
+})(typeof window !== 'undefined' ? window : globalThis);
