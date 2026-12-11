@@ -11,7 +11,8 @@
   hides the window instead of ending the process, and a request from the minimap is picked up within ~0.1 s.
   The calculator still closes together with the minimap.
 - In-game names are no longer shipped with the program: the translation file is downloaded from the public
-  Clockwork Labs repository when you pick a language; "Update names" in ⚙ checks for a newer version.
+  Clockwork Labs repository when you pick a language; "Update names" in ⚙ checks for a newer version. New name languages:
+  Polish, Brazilian Portuguese, Chinese (Simplified and Traditional).
 - Map search: "Select all" ticks every row found (up to the limit of 20); the actions are one row under the
   list; the tier comes first in a row ("T2 | …"); the list is as wide as the window; a long row scrolls
   sideways under the mouse (and in the Info item search) instead of changing its height.

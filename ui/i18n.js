@@ -32,8 +32,9 @@
         : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14)
           ? 1
           : 2;
-    if (code === 'jp') return 0;
-    if (code === 'fr') return n <= 1 ? 0 : 1;
+    if (code === 'pl') return n === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? 1 : 2;
+    if (code === 'jp' || code === 'zh-Hans' || code === 'zh-Hant') return 0;
+    if (code === 'fr' || code === 'pt-BR') return n <= 1 ? 0 : 1;
     return n === 1 ? 0 : 1;
   }
   // tn(n, 'kind|kinds') - plural: the key is the English forms joined by "|", the translation has the forms

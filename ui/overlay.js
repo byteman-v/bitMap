@@ -163,6 +163,8 @@
     '<button id="mm-names" type="button" hidden>' +
     ICON('reset', '⟳') +
     '</button></div>' +
+    // what the names download is doing right now, inside the menu itself (a message outside can be missed)
+    '<div class="mm-row" id="mm-names-note" hidden></div>' +
     '<div class="mm-row mm-resetrow" id="mm-resetrow"><button id="mm-reset-all" type="button">' +
     TH('Reset everything to defaults') +
     '</button></div>';
@@ -916,6 +918,37 @@
     $('names').hidden = !n;
     if (n) namesTitle(n.date);
   }
+  // Progress of the names download: the button's icon spins while a request is running and the line
+  // under the language list says what is going on; the same text goes to the message line.
+  let noteTimer = null;
+  function namesNote(t, ttl) {
+    clearTimeout(noteTimer);
+    noteTimer = null;
+    $('names-note').textContent = t || '';
+    $('names-note').hidden = !t;
+    if (t && ttl) noteTimer = setTimeout(() => namesNote(''), ttl);
+  }
+  const namesSpin = (on) => $('names').classList[on ? 'add' : 'remove']('mm-busy');
+  const namesSay = (t, ttl) => {
+    msg(t, ttl);
+    namesNote(t, ttl);
+  };
+  // the download the program starts by itself when the language has no names file: 'loading', then the outcome
+  window.namesAuto = (a) => {
+    if (a === 'loading') {
+      namesSpin(true);
+      namesSay(T('Downloading game names…'));
+      return;
+    }
+    namesSpin(false);
+    if (!a) return;
+    if (a.error) {
+      namesSay(String(a.error), MSG_LONG);
+      return;
+    }
+    namesTitle(a.date);
+    namesSay(T('Game names downloaded, version of {date}', { date: dateText(a.date) }), MSG_LONG);
+  };
   $('names').hidden = I18N.lang() === 'en';
   $('names').onclick = async () => {
     if (namesBusy) return;
@@ -924,22 +957,28 @@
     namesBusy = true;
     $('names').disabled = true;
     let r;
+    namesSpin(true);
+    namesNote(T('Checking game names…'));
     try {
       r = await safe(api().update_names(replace));
     } finally {
       namesBusy = false;
       $('names').disabled = false;
+      namesSpin(false);
     }
-    if (!r) return;
+    if (!r) {
+      namesNote('');
+      return;
+    }
     if (r.error) {
-      msg(r.error, MSG_LONG);
+      namesSay(r.error, MSG_LONG);
       return;
     }
     const date = dateText(r.date);
     if (r.own) {
       namesAsking(true);
       namesAskTimer = setTimeout(() => namesAsking(false), ASK_MS);
-      msg(
+      namesSay(
         T(
           "Your own names file is in the reference. Press again to replace it with the studio's file (version of {date})",
           { date },
@@ -949,7 +988,7 @@
       return;
     }
     if (r.result === 'updated') namesTitle(r.date);
-    msg(
+    namesSay(
       r.result === 'updated'
         ? T('Names updated, version of {date}', { date })
         : T('Your names are up to date, version of {date}', { date }),
@@ -1374,6 +1413,7 @@
     showAuto(!!state.auto_hide);
     showUnpack(state.calc_hide_unpack);
     showNames(state.names);
+    if (state.names && state.names.auto) window.namesAuto(state.names.auto);
     tier = +state.search_tier || 0;
     $('q').value = state.query || '';
     savedQuery = $('q').value;

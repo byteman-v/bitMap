@@ -90,6 +90,11 @@ body > div:not(#mm-bar) header { display: none !important; }
 #mm-menu .mm-check { cursor: pointer; }
 #mm-menu .mm-row > #mm-names { flex: none; }
 #mm-menu #mm-names.mm-ask { background: var(--mm-bronze); border-color: var(--mm-bronze2); color: var(--mm-hi); }
+#mm-menu #mm-names.mm-busy { opacity: 1; }
+#mm-menu #mm-names.mm-busy svg { animation: mm-spin .9s linear infinite; }
+@keyframes mm-spin { to { transform: rotate(360deg); } }
+#mm-menu #mm-names-note { min-height: 0; padding: 1px 0 3px 88px; color: var(--mm-hi); }
+#mm-menu #mm-names-note[hidden] { display: none; }
 #mm-menu .mm-row > label.mm-check { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; }
 #mm-menu .mm-resetrow { gap: 4px; flex-wrap: wrap; }
 #mm-menu .mm-resetrow > button { flex: 0 0 auto; width: auto; padding: 0 8px; }
@@ -101,6 +106,8 @@ body > div:not(#mm-bar) header { display: none !important; }
 #mm-menu .mm-ph { color: var(--mm-hi); }
 #mm-menu .mm-ph button { width: 20px; flex: 0 0 20px; line-height: 19px; padding: 0; background: var(--mm-map-line); }
 #mm-notes { position: fixed; top: 32px; left: 5px; right: 5px; z-index: 2147482990; }
+#mm-menu:not([hidden]) ~ #mm-notes { top: auto; bottom: 5px; z-index: 2147483060; }
+#mm-menu:not([hidden]) ~ #mm-notes > .mm-xp { display: none; }
 .mm-note { padding: 2px 8px; background: var(--mm-map-panel2); border-left: 3px solid var(--mm-bronze2);
   border-bottom: 1px solid var(--mm-map-line); color: var(--mm-text); font: var(--mm-font); }
 .mm-xp { padding: 0 8px; background: var(--mm-map-panel-xp); color: var(--mm-text); font: var(--mm-font-xp);

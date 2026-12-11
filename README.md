@@ -38,7 +38,8 @@ Windows only. Unofficial fan tool — see [Disclaimer](#disclaimer).
 
 **Languages**
 
-- Game names (items, skills, resources): English, German, Spanish, French, Japanese, Russian.
+- Game names (items, skills, resources): English, German, Spanish, French, Japanese, Russian,
+  Polish, Brazilian Portuguese, Chinese (Simplified and Traditional).
 - Switch in ⚙ → Language; names for the chosen language are downloaded on the first switch, "Update names"
   refreshes them.
 

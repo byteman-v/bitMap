@@ -652,6 +652,11 @@ def on_loaded(webview, window, api, s, page_js, hotkey):
         window.evaluate_js(f"window.setHotkeyState && window.setHotkeyState({str(api.hotkey_ok).lower()})")
     except Exception:
         log_exc("setHotkeyState")
+
+    def names_notify(note):
+        return window.evaluate_js(f"window.namesAuto ? (window.namesAuto({json.dumps(note)}), true) : false") is True
+
+    api.names_notify = names_notify
     threading.Thread(target=go_to_player, args=(api, window), daemon=True).start()
     threading.Thread(target=prestart_calc, args=(api,), daemon=True, name="calc-prestart").start()
 

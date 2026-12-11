@@ -13,7 +13,18 @@ import json
 import re
 from pathlib import Path
 
-LANGS = {"en": "English", "ru": "Русский", "de": "Deutsch", "es": "Español", "fr": "Français", "jp": "日本語"}
+LANGS = {
+    "en": "English",
+    "ru": "Русский",
+    "de": "Deutsch",
+    "es": "Español",
+    "fr": "Français",
+    "jp": "日本語",
+    "pl": "Polski",
+    "pt-BR": "Português (Brasil)",
+    "zh-Hans": "简体中文",
+    "zh-Hant": "繁體中文",
+}
 DEFAULT = "en"
 TRANSLATE = Path(__file__).resolve().parents[1] / "translate"
 UI_DIR = TRANSLATE / "ui"
@@ -77,9 +88,13 @@ def plural_index(n, lang_code=None):
         if n % 10 == 1 and n % 100 != 11:
             return 0
         return 1 if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else 2
-    if code == "jp":
+    if code == "pl":
+        if n == 1:
+            return 0
+        return 1 if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else 2
+    if code in ("jp", "zh-Hans", "zh-Hant"):
         return 0
-    if code == "fr":
+    if code in ("fr", "pt-BR"):
         return 0 if n <= 1 else 1
     return 0 if n == 1 else 1
 

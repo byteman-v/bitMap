@@ -97,5 +97,8 @@
  "Download game names for this language": "Скачать названия из игры для этого языка",
  "Your own names file is in the reference. Press again to replace it with the studio's file (version of {date})": "В справочнике ваш собственный файл названий. Нажмите ещё раз, чтобы заменить его файлом студии (версия от {date})",
  "Names updated, version of {date}": "Названия обновлены, версия от {date}",
- "Your names are up to date, version of {date}": "У вас актуальные названия, версия от {date}"
+ "Your names are up to date, version of {date}": "У вас актуальные названия, версия от {date}",
+ "Checking game names…": "Проверяю названия…",
+ "Downloading game names…": "Скачиваю названия из игры…",
+ "Game names downloaded, version of {date}": "Названия из игры скачаны, версия от {date}"
 }

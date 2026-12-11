@@ -94,6 +94,11 @@ class WindowApi:
     _names_at = None
     _names_asked = False
     _names_auto = False
+    # What the startup download is doing, for the page: "loading", then {"result": "updated", "date"} or
+    # {"error": text}. The page gets the outcome once - pushed through names_notify (set by the program
+    # once the window exists; returns True when the page took it) or with its next state().
+    _names_auto_note = None
+    names_notify = None
 
     def _names_fetch(self, replace):
         try:
@@ -130,10 +135,26 @@ class WindowApi:
         try:
             if names.status(self._ref, self.settings.lang)["file"]:
                 return False
-            return self._names_fetch(False).get("result") == "updated"
+            self._names_auto_note = "loading"
+            r = self._names_fetch(False)
         except Exception as e:
             self.note_once(f"names: {type(e).__name__}: {e}")
-            return False
+            if self._names_auto_note is None:
+                return False
+            r = {}
+        ok = r.get("result") == "updated"
+        note = (
+            {"result": "updated", "date": r.get("date")}
+            if ok
+            else {"error": r.get("error") or i18n.t("Names were not downloaded — no connection to GitHub")}
+        )
+        self._names_auto_note = note
+        try:
+            if self.names_notify is not None and self.names_notify(note) is True:
+                self._names_auto_note = None
+        except Exception:
+            pass
+        return ok
 
     def _names_state(self):
         if self.settings.lang == i18n.DEFAULT:
@@ -141,8 +162,14 @@ class WindowApi:
         try:
             st = names.status(self._ref, self.settings.lang)
         except Exception:
-            return {"file": False, "date": None}
-        return {"file": st["file"], "date": st["date"]}
+            st = {"file": False, "date": None}
+        out = {"file": st["file"], "date": st["date"]}
+        note = self._names_auto_note
+        if note is not None:
+            out["auto"] = note
+            if note != "loading":
+                self._names_auto_note = None
+        return out
 
     def done_typing(self):
         w, t = self._win, self._prev_fg
