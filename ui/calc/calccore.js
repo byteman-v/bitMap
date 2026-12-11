@@ -651,6 +651,14 @@
       }
       return out;
     }
+    // A click on the box of a place: no own mark - add it; otherwise remove it together with every mark below.
+    function toggleMark(c, here) {
+      if (!c.plus.includes(here)) {
+        c.plus.push(here);
+        return;
+      }
+      c.plus = c.plus.filter((p) => p !== here && !p.startsWith(here + '>'));
+    }
     const found = (c, nodes, q) =>
       new Set([...nodes].filter(([p, nd]) => p !== c.item && hit(nd.k, q)).map(([p]) => p));
     function plusAll(c, nodes, q) {
@@ -750,6 +758,7 @@
       search,
       hit,
       shown,
+      toggleMark,
       plusAll,
       minusAll,
       repeats,

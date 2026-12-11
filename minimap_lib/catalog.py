@@ -22,14 +22,16 @@ class Entry:
     tag: str | None
     dup: bool = False
 
+    # Row text of the map search: "T2 | Name (English name) | tag". The tier goes first so it stays visible
+    # when a long name is cut off in the narrow list.
     def label(self) -> str:
         text = f"{self.name_ru} ({self.name_en})" if self.name_ru else self.name_en
         if self.tier is not None and self.tier > 0:
-            text += f" · T{self.tier}"
+            text = f"T{self.tier} | {text}"
         if self.kind == "mob":
-            text += " · " + i18n.t("creature")
+            text += " | " + i18n.t("creature")
         elif self.tag:
-            text += f" · {self.tag}"
+            text += f" | {self.tag}"
         if self.dup:
             text += f" #{self.id}"
         return text

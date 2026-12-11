@@ -31,6 +31,13 @@ class CalcApi:
             self.note_once(f"calculator: {type(e).__name__}: {e}")
             return {"error": i18n.t("The calculator did not open")}
 
+    def start_calc_hidden(self):
+        try:
+            return self._calc.start_hidden()
+        except Exception as e:
+            self.note_once(f"calculator: hidden start: {type(e).__name__}: {e}")
+            return False
+
     def close_calc(self):
         try:
             return self._calc.close()

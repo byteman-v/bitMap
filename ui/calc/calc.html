@@ -12,6 +12,8 @@
 <div id="bar" class="pywebview-drag-region"><span id="title">Calculator</span><span id="meInfo"></span><button id="meBtn" title="Refresh levels and tools">⟳</button><button id="helpBtn" title="Help: what this is and what the icons mean">?</button><button id="closeBtn" title="Close">✕</button></div>
 <div class="tools" id="ask" hidden><span class="w">The current calculation is not saved — replace it?</span><button id="askYes" title="Replace the current calculation: unsaved changes will be lost">Replace</button><button id="askNo" title="Keep the current calculation">Cancel</button></div>
 <div id="help" hidden></div>
+<div id="wtabs"><button id="wtab0" title="Crafting calculator: what to gather and craft">Calculator</button><button id="wtab1" title="Item info: search, stats, recipes, prices by region">Info</button></div>
+<div id="info" hidden></div>
 <div id="body">
   <div class="new">
     <input id="q" placeholder="Item name" autocomplete="off" title="Item name; Esc clears the field"><button class="rc" id="qX" title="Clear the field" hidden>✕</button>
@@ -30,7 +32,9 @@
 <script src="../theme/frame.js"></script>
 <script src="../i18n.js"></script>
 <script src="../theme/icons.js"></script>
+<script src="../core.js"></script>
 <script src="calccore.js"></script>
+<script src="info.js"></script>
 <script src="calc.js"></script>
 </body>
 </html>

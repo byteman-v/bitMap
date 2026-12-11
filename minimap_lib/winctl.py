@@ -60,6 +60,8 @@ _user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, win
 _user32.GetMessageW.restype = ctypes.c_int
 _user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.PostThreadMessageW.restype = wintypes.BOOL
+_user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+_user32.AllowSetForegroundWindow.restype = wintypes.BOOL
 _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _user32.GetWindowRect.restype = wintypes.BOOL
 try:
@@ -265,6 +267,29 @@ def set_tool_window(hwnd):
     return True
 
 
+WS_EX_NOACTIVATE = 0x08000000
+ASFW_ANY = 0xFFFFFFFF
+
+
+# Hidden start of the calculator: before pywebview's first Show() the form gets WS_EX_NOACTIVATE (the
+# Show does not take focus) and WS_EX_TOOLWINDOW without WS_EX_APPWINDOW (no taskbar button). unquiet()
+# takes both off before the first real show and gives back WS_EX_APPWINDOW if it was there; other bits
+# (WinForms may rebuild the style meanwhile, e.g. WS_EX_LAYERED) are kept as they are now.
+def quiet(hwnd):
+    old = _get_long(hwnd, GWL_EXSTYLE)
+    _set_long(hwnd, GWL_EXSTYLE, (old | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+    return old
+
+
+def unquiet(hwnd, old):
+    now = _get_long(hwnd, GWL_EXSTYLE) & ~(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+    _set_long(hwnd, GWL_EXSTYLE, now | (old & (WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)))
+
+
+def allow_foreground():
+    return bool(_user32.AllowSetForegroundWindow(ASFW_ANY))
+
+
 def hide(hwnd):
     _user32.ShowWindow(hwnd, SW_HIDE)
 
@@ -384,6 +409,16 @@ _kernel32.GlobalSize.argtypes = [wintypes.HANDLE]
 _kernel32.GlobalSize.restype = ctypes.c_size_t
 _kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
 _kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+
+# Clipboard change number (grows on every copy, even of the same text) or None when it cannot be known.
+# The info button uses it to tell a freshly copied item link from one left in the clipboard.
+def clipboard_seq():
+    try:
+        n = int(_user32.GetClipboardSequenceNumber())
+        return n or None
+    except Exception:
+        return None
 
 
 # Unicode text from the clipboard, or "" on any problem. The clipboard is only read, never changed, and

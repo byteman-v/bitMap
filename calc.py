@@ -2,6 +2,9 @@
 # A separate process next to the minimap, started by it on demand. Recipes come from the local game
 # reference; the only network use is the player's skill levels and tools. The calculator closes together
 # with the minimap: on exit the minimap leaves a "close" request, and MapWatch covers its crash.
+# Since 11.12 the X only hides the window: the process and the page live on, the next request from the
+# minimap shows the same window. The minimap starts the calculator hidden (--hidden) soon after its own
+# start, so the first click shows a ready window.
 import sys
 import threading
 import time
@@ -21,7 +24,9 @@ from minimap_lib import (
     calcstore,
     consts,
     i18n,
+    infoapi,
     lifecycle,
+    refwatch,
     settings as cfg,
     webguard,
     winctl,
@@ -42,12 +47,17 @@ MAP_CHECK = 2.0
 MAP_GONE = 10.0
 PAGE_CLOSE_WAIT = 3.0
 PAGE_CLOSE_CHECK = 0.5
+WAKE_GAP = 0.1
 LOG_MAX = 200 * 1024
 LOG_ONCE_MAX = 100
 HWND_TRIES, HWND_PAUSE = 15, 0.2
 # Pinned for the same reason as in minimap.py: the bridge guard and window filters rely on pywebview
 # internals.
 PYWEBVIEW_PINNED = "6.2.1"
+HIDDEN_ARG = calclaunch.HIDDEN_ARG
+# Pushes the page to poll right away once the hidden window is shown (the page sets window.mmCalcPoll).
+NUDGE_JS = "window.mmCalcPoll && window.mmCalcPoll(), 1"
+USER_CLOSING = 3
 
 
 def bridge_failed():
@@ -165,8 +175,10 @@ class CalcApi:
         clock=time.monotonic,
         wall=time.time,
         marks=None,
+        info=None,
     ):
         self._store, self._cache, self._me, self._request_file = store, cache, me, Path(request_file)
+        self._info = info
         self._logger = logger
         self._later = save_later or (lambda delay: store.save())
         self._flush = flush or (lambda: None)
@@ -186,6 +198,16 @@ class CalcApi:
         self._closing = False
         self.closed = threading.Event()
         self.hwnd = 0
+        self._hidden = False
+        self._hidden_start = False
+        self._quiet = None
+        self._req_lock = threading.Lock()
+        self._handoff = None
+        self._loaded = False
+
+    @property
+    def hidden(self):
+        return self._hidden
 
     def _say(self, text):
         (self._logger or log)(text)
@@ -251,15 +273,43 @@ class CalcApi:
             self.note_once(f"player snapshot: {type(e).__name__}: {e}")
             return None
 
-    # Polled by the page about twice a second. Possible answers: a request from the minimap ({"kind", "id",
-    # "qty"} - new calculation, {"show": True} - raise the window); {"data": True} - recipe data should be
+    # Info tab: the item card (instant, from the local reference), prices by region (network) and the item
+    # search. The work is done by infoapi.InfoApi; a failure here becomes an answer for the page, not a crash.
+    def _info_call(self, what, call, empty):
+        if self._info is None:
+            return empty
+        try:
+            return call()
+        except Exception as e:
+            self.note_once(f"info: {what}: {type(e).__name__}: {e}")
+            return empty
+
+    def info_card(self, kind, id_):
+        return self._info_call(
+            "card", lambda: self._info.card(kind, id_), {"error": i18n.t("Item info is not available")}
+        )
+
+    def info_price(self, kind, id_, fresh=False):
+        return self._info_call(
+            "price", lambda: self._info.price(kind, id_, fresh=fresh), {"error": i18n.t("Item info is not available")}
+        )
+
+    def info_search(self, query, tier=None):
+        return self._info_call("search", lambda: self._info.search(query, tier), [])
+
+    # Polled by the page every 120 ms. Possible answers: a request from the minimap ({"kind", "id",
+    # "qty"} - new calculation, {"show": True} - raise the window, {"info": True} with an optional "kind" and "id" -
+    # show the Info tab, on that item if given); {"data": True} - recipe data should be
     # re-read; {"close": True} - save and close (repeated on every poll); None - nothing.
     # Saving of calculations is deferred, so its failure is reported here: "write" appears once when the
     # state changes (failed / works again), "unwritten" is in every answer while the last write failed.
     def take_request(self):
         if self._close_asked:
             return dict(calclaunch.CLOSE)
-        req = calclaunch.take_request(self._request_file, since=self._born)
+        with self._req_lock:
+            req, self._handoff = self._handoff, None
+            if req is None:
+                req = calclaunch.take_request(self._request_file, since=self._born)
         if req is not None and "close" in req:
             self._close_asked = True
             self._say("minimap closed — the calculator closes with it")
@@ -283,6 +333,8 @@ class CalcApi:
         return {"ok": True} if why is None else {"ok": False, "why": why}
 
     def raise_window(self):
+        if self._reveal():
+            return
         if self.hwnd:
             try:
                 self._win.show_no_activate(self.hwnd)
@@ -291,6 +343,116 @@ class CalcApi:
 
     def ask_close(self):
         self._close_asked = True
+        if self._hidden:
+            self.close()
+
+    def start_hidden(self):
+        self._hidden = self._hidden_start = True
+        self._say("started hidden by the minimap — the window is shown on the first request")
+
+    def quiet_window(self, window):
+        if not self._hidden_start:
+            return
+        try:
+            hwnd = self.hwnd or int(window.native.Handle.ToInt64())
+            window.native.Opacity = 0
+            self._quiet = (hwnd, self._win.quiet(hwnd))
+        except Exception as e:
+            self.note_once(f"quiet start: {type(e).__name__}: {e}")
+
+    def hide(self):
+        self._flush()
+        self._store.save()
+        with self._close_lock:
+            if self.closed.is_set() or self._closing or self._close_asked:
+                return None
+            self._hidden = True
+        try:
+            if self._window is not None:
+                self._window.hide()
+        except Exception as e:
+            self._hidden = False
+            self.note_once(f"hiding the window: {type(e).__name__}: {e}")
+            return None
+        self._say("window hidden — the calculator keeps running")
+        return None
+
+    def _reveal(self):
+        with self._close_lock:
+            if not self._hidden or self.closed.is_set() or self._closing:
+                return False
+            self._hidden = False
+        quiet, self._quiet = self._quiet, None
+        if quiet is not None:
+            try:
+                self._win.unquiet(*quiet)
+            except Exception as e:
+                self.note_once(f"quiet start: restoring the window style: {type(e).__name__}: {e}")
+        try:
+            if self._window is not None:
+                self._window.show()
+        except Exception as e:
+            self.note_once(f"showing the window: {type(e).__name__}: {e}")
+        self._say("window shown on a minimap request")
+        return True
+
+    # Wake-up for the hidden window, called every WAKE_GAP by wake_loop. The page's timers may sleep in a
+    # hidden WebView2 window, so the program takes the request itself: "close" closes the process at once,
+    # any other request is kept for the page's next poll (_handoff), the window is shown and the page is
+    # pushed to poll now. A bare "show" does not replace an item request the page has not taken yet.
+    def wake(self):
+        if not self._hidden or not self._loaded or self._close_asked or self.closed.is_set():
+            return None
+        if not self._request_file.exists():
+            return None
+        with self._req_lock:
+            if not self._hidden:
+                return None
+            req = calclaunch.take_request(self._request_file, since=self._born)
+            if req is None:
+                return None
+            closing = "close" in req
+            if closing:
+                self._close_asked = True
+            elif not (calclaunch.is_bare(req) and self._handoff is not None and "kind" in self._handoff):
+                self._handoff = req
+        if closing:
+            self._say("minimap closed — the hidden calculator closes with it")
+            self.close()
+            return None
+        self._reveal()
+        return self._nudge()
+
+    def _nudge(self):
+        window = self._window
+        if window is None:
+            return None
+
+        def run():
+            try:
+                window.evaluate_js(NUDGE_JS)
+            except Exception as e:
+                self.note_once(f"poll nudge: {type(e).__name__}: {e}")
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def user_close(self, run=None):
+        if self._close_asked or self._closing or self.closed.is_set():
+            return False
+        (run or (lambda fn: threading.Thread(target=fn, daemon=True).start()))(self.hide)
+        return True
+
+    def warm_info(self):
+        if self._info is None:
+            return
+        try:
+            t0 = time.perf_counter()
+            self._info.warm()
+            self._say(f"info indexes built: {time.perf_counter() - t0:.2f} s")
+        except Exception as e:
+            self._say(f"info indexes not built: {type(e).__name__}: {e}")
 
     def close(self):
         self._flush()
@@ -330,6 +492,9 @@ class CalcApi:
     def attach_window(self, window):
         self._window = window
 
+    def page_loaded(self):
+        self._loaded = True
+
 
 def map_alive(win=winctl):
     return win.mutex_exists(consts.MUTEX_NAME)
@@ -341,9 +506,9 @@ def map_alive(win=winctl):
 # until the minimap has been seen at least once (calculator started on its own). A failed probe does not
 # count as "gone".
 class MapWatch:
-    def __init__(self, alive, api, clock=time.monotonic, say=None):
+    def __init__(self, alive, api, clock=time.monotonic, say=None, seen=False):
         self._alive, self._api, self._clock, self._say = alive, api, clock, say or log
-        self._seen = False
+        self._seen = seen
         self._gone_at = None
         self._asked_at = None
         self._probe_said = False
@@ -392,6 +557,43 @@ def watch_loop(stop, watch):
             pause = MAP_CHECK
         if pause is None:
             return
+
+
+# Wake-up thread of the hidden window: api.wake() every WAKE_GAP until the window is closed (stop).
+def wake_loop(stop, api, gap=WAKE_GAP):
+    said = False
+    while not stop.wait(gap):
+        try:
+            api.wake()
+        except Exception:
+            if not said:
+                said = True
+                log_exc("wake-up of the hidden window")
+
+
+def user_closing(reason):
+    try:
+        return str(reason) == "UserClosing" or int(reason) == USER_CLOSING
+    except Exception:
+        return False
+
+
+def on_form_closing(api, args, run=None):
+    try:
+        if user_closing(args.CloseReason) and api.user_close(run):
+            args.Cancel = True
+    except Exception:
+        log_exc("window closing")
+
+
+def hook_user_close(window, api):
+    def on_closing(sender, args):
+        on_form_closing(api, args)
+
+    try:
+        window.native.FormClosing += on_closing
+    except Exception:
+        log_exc("window closing hook")
 
 
 def hide_unpack_from(settings_file):
@@ -465,6 +667,7 @@ def remember_place(api, store, saver, event=None, placed=None):
 
 def on_loaded(webview, window, api):
     MARKS.mark("page loaded")
+    api.page_loaded()
     if api.hwnd:
         return
     hwnd = own_hwnd(window)
@@ -507,9 +710,15 @@ def refuse_to_start(text, logged=False):
         log_exc("message box")
 
 
-def show_running_copy(win=winctl, say=None):
+def show_running_copy(win=winctl, say=None, request_file=None):
     other = win.find_other_window(WINDOW_TITLE)
-    if other:
+    if other and request_file is not None and not win.is_visible(other):
+        try:
+            if not Path(request_file).exists():
+                calclaunch.write_request(request_file, {"show": True})
+        except OSError as e:
+            (say or log)(f"second launch: show request not written: {type(e).__name__}: {e.strerror or ''}")
+    elif other:
         win.show_no_activate(other)
     (say or log)(
         "second launch: the calculator is already running"
@@ -571,6 +780,9 @@ def make_parts(settings_file):
         ref, player_id_from(settings_file), calcme.xp_file_path(settings_file), log=log, rev=lambda: cache.rev
     )
     request_file = calclaunch.request_path(settings_file)
+    info = infoapi.InfoApi(
+        ref, settings_file, note_once=lambda text: api.note_once(text), refresh=refwatch.RefStamp(ref).changed
+    )
     api = CalcApi(
         store,
         cache,
@@ -580,6 +792,7 @@ def make_parts(settings_file):
         flush=saver.flush,
         hide_unpack=lambda: hide_unpack_from(settings_file),
         marks=MARKS,
+        info=info,
     )
     return store, saver, cache, api, request_file
 
@@ -587,11 +800,15 @@ def make_parts(settings_file):
 def bind_events(webview, window, api, store, saver, cache, placed, public, page, on_new, refused):
     def before_show():
         MARKS.mark("window created")
+        api.quiet_window(window)
         recheck_guard(window, public, page, on_new, refused)
+        if refused[0] is None:
+            hook_user_close(window, api)
 
     def shown():
         MARKS.mark("window shown")
         warm(cache)
+        api.warm_info()
 
     window.events.before_show += before_show
     window.events.shown += shown
@@ -607,22 +824,31 @@ def bind_events(webview, window, api, store, saver, cache, placed, public, page,
 #  3. build the parts: calculation store, deferred saver, recipe cache, Api;
 #  4. make the bridge facade and install the dispatcher guard - without it the calculator does not start;
 #  5. create the window on the local page, add the navigation / new-window filters and event handlers;
-#  6. start the minimap watch thread; webview.start() blocks until the window closes;
-#  7. on exit: stop the watch, save calculations, release the mutex.
-def main():
+#  6. start the minimap watch and the hidden-window wake-up threads; webview.start() blocks until the
+#     window closes;
+#  7. on exit: stop the threads, save calculations, release the mutex.
+# With --hidden (started by the minimap) the window is created hidden and quiet; a second hidden start
+# does nothing.
+def main(argv=None):
     MARKS.mark("main")
+    hidden = HIDDEN_ARG in (sys.argv[1:] if argv is None else argv)
     import webview
 
     MARKS.mark("webview imported")
     instance, running = winctl.single_instance(calclaunch.MUTEX_NAME)
     if running:
-        show_running_copy()
+        if hidden:
+            log("hidden start: the calculator is already running — nothing to do")
+        else:
+            show_running_copy(request_file=calclaunch.request_path(cfg.settings_path(ROOT)))
         return
     say_start(instance)
 
     settings_file = cfg.settings_path(ROOT)
     i18n.set_lang(cfg.load_settings(settings_file).lang)
     store, saver, cache, api, request_file = make_parts(settings_file)
+    if hidden:
+        api.start_hidden()
     facade = calcbridge.make_bridge(api)
     public = bridge.public_names(facade)
     page = calcbridge.page_uri(APP)
@@ -648,6 +874,7 @@ def main():
         easy_drag=False,
         min_size=(MIN_W, MIN_H),
         background_color=PANEL_COLOR,
+        hidden=hidden,
     )
     api.attach_window(window)
     calcbridge.guard_navigation(window, page, log)
@@ -655,7 +882,8 @@ def main():
     refused = [None]
     bind_events(webview, window, api, store, saver, cache, placed, public, page, on_new, refused)
     stop = threading.Event()
-    threading.Thread(target=watch_loop, args=(stop, MapWatch(map_alive, api)), daemon=True).start()
+    threading.Thread(target=watch_loop, args=(stop, MapWatch(map_alive, api, seen=hidden)), daemon=True).start()
+    threading.Thread(target=wake_loop, args=(stop, api), daemon=True).start()
     try:
         MARKS.mark("before webview.start")
         webview.start(gui="edgechromium")

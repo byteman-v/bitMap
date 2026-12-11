@@ -23,7 +23,6 @@ Windows only. Unofficial fan tool — see [Disclaimer](#disclaimer).
 - Follows your character by nickname and draws the trail of where you have been.
 - Search for resources and creatures by name, by tier, or by what they drop (type an item — get the nodes that
   give it).
-- Item card: how to get the item, what it is used for, sell and buy prices in your markets, 7-day volume.
 - Experience line: skill, gain, rate per hour and time to the next level while you work.
 - Home point, "my markets", hide when the game is not the active window, `Ctrl+Shift+M` to hide and bring back.
 
@@ -33,11 +32,15 @@ Windows only. Unofficial fan tool — see [Disclaimer](#disclaimer).
 - Three views: choose recipes, what to gather, what to craft (grouped by station and skill).
 - Knows your skill levels and tools and marks what you cannot make or gather yet.
 - Accounts for random output and by-products; keeps your check marks and up to five saved calculations.
+- "Info" tab in the same window: item search with a tier filter and an item card — how to get the item, what it
+  is used for, sell and buy prices in your markets, 7-day volume. The ℹ️ button on the map opens it, on the item
+  from a link you have just copied in the game.
 
 **Languages**
 
-- Game names are shown in English.
-- Switch in ⚙ → Language.
+- Game names (items, skills, resources): English, German, Spanish, French, Japanese, Russian.
+- Switch in ⚙ → Language; names for the chosen language are downloaded on the first switch, "Update names"
+  refreshes them.
 
 ## Install
 
@@ -102,8 +105,8 @@ make it a minimap, the program adds its own script and styles to that page: it d
 the trail, hides the site's own panels that do not fit a small window, and reads the map camera to follow the
 character. It does not change anything on the sites themselves.
 
-The page in that window can call a small set of program functions (save a setting, open the calculator, ask for a
-price). The program accepts these calls only from the two map sites, checks every argument, and refuses to start
+The page in that window can call a small set of program functions (save a setting, open the calculator or the item
+info). The program accepts these calls only from the two map sites, checks every argument, and refuses to start
 if that protection cannot be installed. A page cannot run commands or read files on your computer through it.
 
 The ℹ️ button reads the clipboard once, when you press it, and only looks for a game item link there (the text the
@@ -121,9 +124,15 @@ it. It is a map and a calculator.
 This is an unofficial fan project. It is not affiliated with, endorsed by or supported by Clockwork Labs.
 BitCraft and BitCraft Online are trademarks of Clockwork Labs.
 
+In-game names in languages other than English are not part of this repository. When you pick a language, the
+program downloads the game's translation file for it from the public Clockwork Labs repository
+([clockworklabs/BitCraftPublic](https://github.com/clockworklabs/BitCraftPublic)) to your own computer
+(`data/reference/i18n/<language>.csv`); the "Update names" button next to the language list checks for a newer
+version. Based on BitCraft assets by Clockwork Labs; these texts belong to Clockwork Labs.
+
 The maps belong to their authors (bitjita.com, bitcraftmap.com); the program shows them in a window and does not
 copy their data. The bundled font is JetBrains Mono (SIL Open Font License, see `ui/theme/fonts/OFL.txt`).
 
 ## License
 
-MIT, © 2026 byteman — see [LICENSE](LICENSE).
+MIT, © 2026 byteman — see [LICENSE](LICENSE). The license does not cover game texts downloaded from Clockwork Labs.

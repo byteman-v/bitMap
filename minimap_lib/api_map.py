@@ -1,6 +1,6 @@
 # Part of the minimap Api (a mixin): map and search - the map URL, the current selection, catalog search,
 # region, saved view, follow mode and the choice of map site.
-from minimap_lib import catalog, i18n, mapurl, uses, view
+from minimap_lib import catalog, i18n, mapurl, settings as cfg, uses, view
 from minimap_lib.consts import VIEW_SAVE_DELAY
 
 
@@ -24,38 +24,85 @@ class MapApi:
                 return {}
         return self._drops
 
+    # Multi-selection (user decision 09.12): settings.selection "res:20,mob:5,grp:1" in the order of ticking.
+    # Empty means the old single choice last_kind/last_id still applies - that is how an old settings file
+    # keeps its selection after the update. The sailing group is one position; its ids go into res=.
+    def _items(self):
+        s = self.settings
+        items = cfg.parse_selection(s.selection) or []
+        if not items and s.last_kind:
+            items = [(s.last_kind, s.last_id)]
+        return items
+
+    def _ids(self):
+        res, mob = [], []
+        for kind, id_ in self._items():
+            if kind == "grp":
+                g = self._group()
+                more = list(g.ids) if g and g.ids else []
+            else:
+                more = [id_]
+            dst = mob if kind == "mob" else res
+            dst.extend(i for i in more if i not in dst)
+        return res, mob
+
     def _url(self):
         s = self.settings
         v = (s.view_z, s.view_n, s.view_e) if s.view_z else None
-        kind, id_ = s.last_kind or None, s.last_id if s.last_kind else None
-        if kind == "grp":
-            g = self._group()
-            kind, id_ = ("res", g.ids) if g and g.ids else (None, None)
-        return mapurl.map_url(kind, id_, s.region, s.player_id, s.follow, view=v, site=s.site)
+        res, mob = self._ids()
+        kind, ids = ("res", res) if res else ("mob", mob) if mob else (None, None)
+        return mapurl.map_url(kind, ids, s.region, s.player_id, s.follow, view=v, site=s.site, mob=mob if res else None)
 
     def _track(self):
-        s = self.settings
-        if s.last_kind == "grp":
-            g = self._group()
-            want = [("res", i) for i in (g.ids if g else ())]
-        elif s.last_kind in ("res", "mob"):
-            want = [(s.last_kind, s.last_id)]
-        else:
-            return []
+        res, mob = self._ids()
+        want = [("res", i) for i in res] + [("mob", i) for i in mob]
         by = {(e.kind, e.id): e for e in self._catalog}
         return [
             {"kind": k, "id": i, "name": by[(k, i)].name_en, "tier": by[(k, i)].tier} for k, i in want if (k, i) in by
         ]
 
-    def _label(self):
-        s = self.settings
-        if s.last_kind == "grp":
+    def _label_of(self, kind, id_):
+        if kind == "grp":
             g = self._group()
             return g.label if g and g.ids else ""
         for e in self._catalog:
-            if e.kind == s.last_kind and e.id == s.last_id:
+            if e.kind == kind and e.id == id_:
                 return e.label()
         return ""
+
+    def _chosen(self):
+        out = []
+        for kind, id_ in self._items():
+            label = self._label_of(kind, id_)
+            if label or kind != "grp":
+                out.append({"kind": kind, "id": id_, "label": label or f"#{id_}"})
+        return out
+
+    def _label(self):
+        items = self._items()
+        return self._label_of(*items[0]) if len(items) == 1 else ""
+
+    def _set_items(self, items):
+        s = self.settings
+        s.selection = cfg.selection_text(items)
+        s.last_kind, s.last_id = items[-1] if items else ("", 0)
+        self._persist()
+        return {"url": self._url(), "track": self._track(), "chosen": self._chosen()}
+
+    # "Select all": tick every found row at once. New items are added in order while there is room
+    # (SELECTION_MAX); "skipped" tells how many did not fit. The group is never touched here; an invisible
+    # group gives up its place by the same rule as in pick().
+    def pick_all(self, items):
+        with self._sel_lock:
+            have = self._items()
+            new = [k for k in dict.fromkeys((kind, int(id_)) for kind, id_ in items) if k not in have]
+            if new and len(have) >= cfg.SELECTION_MAX and ("grp", 1) in have and not self._label_of("grp", 1):
+                have.remove(("grp", 1))
+            room = max(0, cfg.SELECTION_MAX - len(have))
+            add = new[:room]
+            if not add:
+                return {"url": self._url(), "track": self._track(), "chosen": self._chosen(), "skipped": len(new)}
+            return dict(self._set_items(have + add), skipped=len(new) - len(add))
 
     def search(self, query, tier=None):
         self._refresh_ref()
@@ -68,7 +115,7 @@ class MapApi:
         out += [{"kind": e.kind, "id": e.id, "label": e.label()} for e in named]
         if len(out) < 15 and len(str(query).strip()) >= catalog.DROP_MIN:
             out += [
-                {"kind": e.kind, "id": e.id, "label": e.label() + " · " + gives}
+                {"kind": e.kind, "id": e.id, "label": e.label() + " | " + gives}
                 for e, gives in catalog.search_drops(
                     self._catalog, self._drop_index(), query, limit=15 - len(out), tier=tier, skip=named
                 )
@@ -92,13 +139,27 @@ class MapApi:
 
     def select(self, kind, id):
         self._refresh_ref()
-        s = self.settings
-        if kind is None:
-            s.last_kind, s.last_id = "", 0
-        else:
-            s.last_kind, s.last_id = kind, int(id)
+        with self._sel_lock:
+            return self._set_items([] if kind is None else [(kind, int(id))])
+
+    def pick(self, kind, id):
+        self._refresh_ref()
+        with self._sel_lock:
+            items, key = self._items(), (kind, int(id))
+            if key in items:
+                items.remove(key)
+                return self._set_items(items)
+            if len(items) >= cfg.SELECTION_MAX and ("grp", 1) in items and not self._label_of("grp", 1):
+                items.remove(("grp", 1))
+            if len(items) >= cfg.SELECTION_MAX:
+                return {"error": i18n.t("No more than {n} at once — untick something first", n=cfg.SELECTION_MAX)}
+            items.append(key)
+            return self._set_items(items)
+
+    def set_query(self, text):
+        self.settings.search_query = str(text)[: cfg.QUERY_LEN]
         self._persist()
-        return {"url": self._url(), "track": self._track()}
+        return {"query": self.settings.search_query}
 
     def set_region(self, region):
         region = int(region)

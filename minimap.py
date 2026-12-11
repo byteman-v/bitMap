@@ -23,14 +23,11 @@ from minimap_lib import (
     firstrun,
     gamedata,
     i18n,
-    iteminfo as iteminfo_mod,
     lifecycle,
     mapurl,
     players,
-    price,
     refwatch,
     relay as relay_mod,
-    uses as uses_mod,
     settings as cfg,
     trail,
     webguard,
@@ -59,6 +56,7 @@ from minimap_lib.api_map import MapApi
 from minimap_lib.api_calc import CalcApi
 
 ROOT = cfg.data_root(APP)
+CALC_PRESTART_DELAY = 2.0
 
 
 LOG_MAX = 200 * 1024
@@ -115,12 +113,11 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
         set_visible=None,
         relay=None,
         meter=None,
-        price_fetch=None,
         clipboard=None,
-        uses=None,
         ref_stamp=None,
         calc=None,
         calc_clock=None,
+        clip_seq=None,
     ):
         self.settings = settings
         self._root = Path(root)
@@ -134,22 +131,16 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
         self._poller = poller
         self._relay = relay
         self._meter = meter
-        self._price_fetch = price_fetch or players.fetch_json
         self._clipboard = clipboard or winctl.clipboard_text
+        self._clip_seq = clip_seq or winctl.clipboard_seq
+        self._link_seq = None
+        self._sel_lock = threading.Lock()
         self._calc = calc or calclaunch.Opener(
             calclaunch.request_path(cfg.settings_path(self._root)), APP, self._root, log=self.note_once
         )
         self._calc_lock = threading.Lock()
         self._calc_at = None
         self._calc_clock = calc_clock or time.monotonic
-        self._own_uses = uses is None
-        self._uses = uses or uses_mod.UsesIndex(self._ref, ru=None, log=self.note_once)
-        self._info = iteminfo_mod.ItemInfo(self._ref, ru=None, log=self.note_once)
-        self._price_cache = price.PriceCache()
-        self._price_lock = threading.Lock()
-        self._price_net_lock = threading.Lock()
-        self._fresh_at = None
-        self._ru = None
         self._screen = screen or winctl.virtual_screen
         self._win = win or winctl
         self._logger = logger
@@ -192,16 +183,16 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
             s.site = mapurl.DEFAULT_SITE
         if not (type(s.search_tier) is int and 0 <= s.search_tier <= 10):
             s.search_tier = 0
+        if not (type(s.item_tier) is int and 0 <= s.item_tier <= 10):
+            s.item_tier = 0
 
     # Reference files changed on disk (the daily update): rebuild what depends on them. The new catalog is
-    # built first and swapped in only on success; on error the old one stays. Cached prices are dropped too,
-    # because price cards were assembled with the old reference. Never raises.
+    # built first and swapped in only on success; on error the old one stays. Never raises.
     def _refresh_ref(self):
         try:
             with self._ref_lock:
                 if not self._ref_stamp.changed():
                     return
-                ref = self._ref
                 if self._own_catalog:
                     try:
                         had_ru = any(getattr(entry, "name_ru", None) for entry in self._catalog)
@@ -210,14 +201,8 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
                         self.note_once(str(e))
                     except Exception as e:
                         self.note_once(f"reference not reloaded: {type(e).__name__}: {e}")
-                if self._own_uses:
-                    self._uses = uses_mod.UsesIndex(ref, ru=None, log=self.note_once)
-                    self._info = iteminfo_mod.ItemInfo(ref, ru=None, log=self.note_once)
                 self._sailing = None
                 self._drops = None
-                with self._price_lock:
-                    self._price_cache = price.PriceCache()
-                self._ru = None
         except Exception as e:
             self.note_once(f"reference: {type(e).__name__}: {e}")
 
@@ -243,7 +228,8 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
     def state(self):
         self._refresh_ref()
         s = self.settings
-        sel = bool(s.last_kind) and (s.last_kind != "grp" or bool(self._label()))
+        chosen = self._chosen()
+        sel = bool(chosen)
         return {
             "url": self._url(),
             "regions": [[i, n] for i, n in mapurl.REGIONS.items()],
@@ -256,7 +242,9 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
             "fatal": self.fatal,
             "hotkey_checked": self.hotkey_checked,
             "selected": sel,
-            "selected_kind": s.last_kind if sel else "",
+            "selected_kind": chosen[-1]["kind"] if sel else "",
+            "chosen": chosen,
+            "query": s.search_query,
             "site": s.site,
             "search_tier": s.search_tier,
             "auto_hide": s.auto_hide,
@@ -265,6 +253,7 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
             "my_markets": list(cfg.market_ids(s.my_markets)),
             "calc_hide_unpack": s.calc_hide_unpack,
             "lang": s.lang,
+            "names": self._names_state(),
         }
 
 
@@ -664,6 +653,14 @@ def on_loaded(webview, window, api, s, page_js, hotkey):
     except Exception:
         log_exc("setHotkeyState")
     threading.Thread(target=go_to_player, args=(api, window), daemon=True).start()
+    threading.Thread(target=prestart_calc, args=(api,), daemon=True, name="calc-prestart").start()
+
+
+# The calculator is started hidden a little after the minimap's window is ready, so the two starts do not
+# compete; the first click on the calculator or Info button then only shows a ready window.
+def prestart_calc(api, wait=None, sleep=time.sleep):
+    sleep(CALC_PRESTART_DELAY if wait is None else wait)
+    api.start_calc_hidden()
 
 
 # Exit sequence, in this order: stop threads and the hotkey, save settings (defaults after "reset
@@ -768,6 +765,7 @@ def main():
     ref_dir = cfg.data_dir(ROOT) / "reference"
 
     threading.Thread(target=gamedata_loop, args=(stop, ref_dir), daemon=True).start()
+    threading.Thread(target=api.autoload_names, daemon=True).start()
     # Fallback in case the new-window hook below does not install: with this setting off pywebview does not
     # call webbrowser.open unchecked but navigates the window to the link, where the navigation filter
     # catches it.

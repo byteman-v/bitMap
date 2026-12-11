@@ -67,7 +67,9 @@ READ_FIELDS = {
         {"resource_id", "level_requirements", "extracted_item_stacks", "tool_requirements"}
     ),
     "food_desc": frozenset({"item_id", "hunger", "hp", "stamina", "teleportation_energy", "buffs"}),
-    "item_desc": frozenset({"id", "name", "tier", "rarity", "volume", "description", "item_list_id"}),
+    "item_desc": frozenset(
+        {"id", "name", "tier", "rarity", "volume", "description", "item_list_id", "compendium_entry"}
+    ),
     "item_list_desc": frozenset({"id", "possibilities"}),
     "resource_desc": frozenset({"id", "name", "tier", "tag"}),
     "skill_desc": frozenset({"id", "name"}),

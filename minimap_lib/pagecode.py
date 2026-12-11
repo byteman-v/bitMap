@@ -45,17 +45,7 @@ DIAG_JS = r"""(() => {
 
 
 UI_EARLY = ("i18n.js", "core.js", "camhook.js", "lfhook.js", "splash.js")
-UI_PAGE = (
-    "overlay.js",
-    "pricecard.js",
-    "sitefollow.js",
-    "bcmtrack.js",
-    "relay.js",
-    "trail.js",
-    "guard.js",
-    "canary.js",
-    "links.js",
-)
+UI_PAGE = ("overlay.js", "sitefollow.js", "bcmtrack.js", "relay.js", "trail.js", "guard.js", "canary.js", "links.js")
 
 
 FONT_URL = re.compile(r'url\("fonts/([\w.-]+\.woff2)"\)')
@@ -118,5 +108,8 @@ def ui_scripts(app=APP, bcm_prefs=None, bj_prefs=None):
         f"window.__MM_BJ_PREFS = {json.dumps(bj_prefs, ensure_ascii=False)};\n" + i18n.page_js()
     )
     frame = theme_text(ui / "theme", "frame.js")
-    early = head + (frame + "\n" if frame else "") + "\n".join(read(n) for n in UI_EARLY)
+    icons = theme_text(ui / "theme", "icons.js")
+    early = (
+        head + (frame + "\n" if frame else "") + (icons + "\n" if icons else "") + "\n".join(read(n) for n in UI_EARLY)
+    )
     return early, early + "\n" + "\n".join(read(n) for n in UI_PAGE)

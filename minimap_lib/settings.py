@@ -19,6 +19,28 @@ HOME_MAX = 1_000_000
 _MARKETS = re.compile(r"(?:[0-9]{1,3}(?:,[0-9]{1,3})*)?")
 MARKETS_LEN = 64
 LAST_KINDS = ("", "res", "mob", "grp")
+SELECTION_MAX = 20
+QUERY_LEN = 64
+_SEL_ITEM = re.compile(r"(res|mob|grp):([0-9]{1,10})")
+
+
+def parse_selection(text: str):
+    if not text:
+        return []
+    out = []
+    for part in text.split(","):
+        m = _SEL_ITEM.fullmatch(part)
+        if not m:
+            return None
+        item = (m.group(1), int(m.group(2)))
+        if item in out or (item[0] == "grp" and item[1] != 1):
+            return None
+        out.append(item)
+    return out if len(out) <= SELECTION_MAX else None
+
+
+def selection_text(items) -> str:
+    return ",".join(f"{k}:{i}" for k, i in items)
 
 
 @dataclass
@@ -34,10 +56,13 @@ class Settings:
     follow: bool = True
     last_kind: str = ""
     last_id: int = 0
+    selection: str = ""
+    search_query: str = ""
     view_z: float = 0.0
     view_n: int = 0
     view_e: int = 0
     search_tier: int = 0
+    item_tier: int = 0
     site: str = "bitjita"
     bcm_layers: str = ""
     bcm_base: str = ""
@@ -122,6 +147,10 @@ def load_settings(path: Path, strict: bool = False) -> Settings:
         kept.pop("home_e", None)
     if kept.get("lang", i18n.DEFAULT) not in i18n.LANGS:
         del kept["lang"]
+    if "selection" in kept and kept["selection"] and parse_selection(kept["selection"]) is None:
+        del kept["selection"]
+    if len(kept.get("search_query", "")) > QUERY_LEN:
+        del kept["search_query"]
     if "my_markets" in kept and (len(kept["my_markets"]) > MARKETS_LEN or not _MARKETS.fullmatch(kept["my_markets"])):
         del kept["my_markets"]
     return Settings(**kept)

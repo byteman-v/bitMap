@@ -4,7 +4,8 @@
 # When one English word needs two translations, the key carries a hint after "@@" ("Open@@verb"); the hint
 # never reaches the English text. Plurals: tn(n, "kind|kinds") - the key is the English forms joined
 # with "|", the translation is that language's forms joined with "|".
-# Files: translate/ui/<lang>/*.json {English: translation}; translate/names/<lang>.csv - in-game names.
+# Files: translate/ui/<lang>/*.json {English: translation}. In-game names are not shipped: the program
+# downloads them into the reference folder (<reference>/i18n/<lang>.csv, see names.py).
 # Logs are always English and do not go through t().
 # The language is set once at startup (set_lang), so do not call t() at import time: a module-level
 # t("...") would be evaluated before the language is chosen and stay English.
@@ -16,7 +17,6 @@ LANGS = {"en": "English", "ru": "Русский", "de": "Deutsch", "es": "Españ
 DEFAULT = "en"
 TRANSLATE = Path(__file__).resolve().parents[1] / "translate"
 UI_DIR = TRANSLATE / "ui"
-NAMES_DIR = TRANSLATE / "names"
 MARK = "@@"
 
 _lang = DEFAULT
@@ -102,16 +102,11 @@ def page_js():
 
 
 # File with in-game names for a language; None for English (reference names are already English).
-# Lookup order: a full translation file the user put into the reference (<reference>/i18n/<lang>.csv),
-# then the bundled translate/names/<lang>.csv. If neither exists, the first path is returned anyway:
-# the reader tells "no file" (English names) from "unreadable file" itself.
+# The translation file in the reference folder (<reference>/i18n/<lang>.csv), downloaded by names.py or
+# put there by the user. The path is returned even when the file does not exist: the reader tells
+# "no file" (English names) from "unreadable file" itself.
 def names_path(ref_dir, lang_code=None):
     code = norm(lang_code or _lang)
     if code == DEFAULT:
         return None
-    own = Path(ref_dir) / "i18n" / f"{code}.csv"
-    if NAMES_DIR is not None and not own.exists():
-        shipped = Path(NAMES_DIR) / f"{code}.csv"
-        if shipped.is_file():
-            return shipped
-    return own
+    return Path(ref_dir) / "i18n" / f"{code}.csv"

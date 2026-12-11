@@ -43,41 +43,64 @@
     }
   }
 
+  // Button icons come from ui/theme/icons.js (static SVG markup, drawn with the button's text color); without
+  // that file the old text glyph is used.
+  const ICON = (name, glyph) => (window.mmIcons && window.mmIcons[name]) || glyph;
   const bar = document.createElement('div');
   bar.id = 'mm-bar';
   bar.className = 'pywebview-drag-region';
   bar.innerHTML =
-    '<div id="mm-searchBox"><input id="mm-q" placeholder="' +
+    '<div id="mm-searchBox"><span id="mm-qi">' +
+    ICON('search', '') +
+    '</span><input id="mm-q" placeholder="' +
     TH('Search resources, creatures') +
     '" title="' +
     TH('Search: resource or creature (empty + Enter clears the selection)') +
     '" autocomplete="off">' +
     '<button id="mm-qx" type="button" title="' +
     TH('Clear selection') +
-    '" hidden>✕</button><div id="mm-list" hidden></div></div>' +
+    '" hidden>' +
+    ICON('close', '✕') +
+    '</button><span id="mm-qn" title="' +
+    TH('Selected on the map') +
+    '" hidden></span><div id="mm-list" hidden></div></div>' +
     '<button id="mm-follow" title="' +
     TH('Follow the character') +
-    '">👁</button>' +
+    '">' +
+    ICON('eye', '👁') +
+    '</button>' +
     '<button id="mm-reset" title="' +
     TH('Reset: window size, close map cards and panels, default zoom around the character (or the home point)') +
-    '">⟲</button>' +
+    '">' +
+    ICON('reset', '⟲') +
+    '</button>' +
     '<button id="mm-price-btn" title="' +
     TH(
-      'Item info: stats, recipes, prices. First open the item in the in-game Compendium and press the 🔗 link button at the top right',
+      'Item info in the calculator window: stats, recipes, prices. A freshly copied item link (in-game Compendium → 🔗 at the top right) opens its card, otherwise the last item or the item search',
     ) +
-    '">ℹ️</button>' +
+    '">' +
+    ICON('info', 'ℹ️') +
+    '</button>' +
     '<button id="mm-calc" title="' +
     TH('Crafting calculator') +
-    '">🧮</button>' +
+    '">' +
+    ICON('calc', '🧮') +
+    '</button>' +
     '<button id="mm-gear" title="' +
     TH('Settings: nickname, region, map, opacity') +
-    '">⚙</button>' +
+    '">' +
+    ICON('settings', '⚙') +
+    '</button>' +
     '<button id="mm-min" title="' +
     TH('Ctrl+Shift+M is still being checked') +
-    '" disabled>—</button>' +
+    '" disabled>' +
+    ICON('minimize', '—') +
+    '</button>' +
     '<button id="mm-close" title="' +
     TH('Close') +
-    '">✕</button>';
+    '">' +
+    ICON('close', '✕') +
+    '</button>';
   const menu = document.createElement('div');
   menu.id = 'mm-menu';
   menu.hidden = true;
@@ -86,7 +109,9 @@
     TH('Settings') +
     '</span><button id="mm-menu-x" type="button" title="' +
     TH('Close settings') +
-    '">✕</button></div>' +
+    '">' +
+    ICON('close', '✕') +
+    '</button></div>' +
     '<div class="mm-row"><span>' +
     TH('Nickname') +
     '</span><div id="mm-nickBox"><input id="mm-nick" placeholder="' +
@@ -134,13 +159,13 @@
     TH('Language') +
     '</span><select id="mm-lang" title="' +
     TH('Interface and game names language; the app restarts to apply it') +
-    '"></select></div>' +
+    '"></select>' +
+    '<button id="mm-names" type="button" hidden>' +
+    ICON('reset', '⟳') +
+    '</button></div>' +
     '<div class="mm-row mm-resetrow" id="mm-resetrow"><button id="mm-reset-all" type="button">' +
     TH('Reset everything to defaults') +
     '</button></div>';
-  const price = document.createElement('div');
-  price.id = 'mm-price';
-  price.hidden = true;
   const mk = (id, cls) => {
     const d = document.createElement('div');
     d.id = 'mm-' + id;
@@ -156,7 +181,7 @@
   notes.id = 'mm-notes';
   const xpLine = mk('xp', 'mm-xp');
   notes.append(xpLine, mk('fatal', 'mm-note'), mk('hk', 'mm-note'), mk('msg', 'mm-note'));
-  document.body.append(bar, menu, price, notes, grip);
+  document.body.append(bar, menu, notes, grip);
   ['keydown', 'keyup', 'keypress'].forEach((t) => {
     bar.addEventListener(t, (e) => e.stopPropagation());
     menu.addEventListener(t, (e) => e.stopPropagation());
@@ -171,6 +196,7 @@
     searching = null,
     tier = 0,
     grp = null;
+  let hover = -1;
   let lastReported = '',
     lastSent = 0,
     lastSel = selection();
@@ -295,6 +321,14 @@
   }
   window.mmGo = (url) => setUrl({ url }, false);
 
+  // Multi-selection: a click on a row ticks or unticks it and the list stays open; ticked rows are on top
+  // then the other matches. Under the tier row there is one row of actions: "Select all" (ticks every found
+  // row that is not ticked yet; the group is ticked only by its own icon), "selected N", "Clear all", "Done".
+  // The field keeps the typed query (saved in the app), the badge next to it shows how many are ticked.
+  // state.chosen comes from the app.
+  const chosenList = () => (state && Array.isArray(state.chosen) ? state.chosen : []);
+  const isChosen = (it) => chosenList().some((c) => c.kind === it.kind && c.id === it.id);
+  let rows = [];
   function setTier(n) {
     tier = n;
     safe(api().set_search_tier(n));
@@ -302,12 +336,55 @@
       if (quickOpen) renderList();
     } else runSearch();
   }
+  function showCount() {
+    const n = chosenList().length;
+    $('qn').textContent = n ? String(n) : '';
+    $('qn').hidden = !n;
+    $('qx').hidden = !$('q').value && !n;
+  }
+  function pickRow(it, i) {
+    const d = document.createElement('div'),
+      on = isChosen(it);
+    d.className = 'mm-pick' + (on ? ' on' : '') + (i === sel ? ' sel' : '') + (it.kind === 'grp' ? ' mm-grp' : '');
+    const box = document.createElement('span');
+    box.className = 'mm-box';
+    if (on) box.innerHTML = ICON('check', '✓');
+    const nm = document.createElement('span');
+    nm.className = 'mm-nm';
+    const txt = document.createElement('span');
+    txt.className = 'mm-txt';
+    txt.textContent = (it.kind === 'grp' ? '⚓ ' : '') + it.label;
+    nm.append(txt);
+    d.append(box, nm);
+    d.onmousedown = (e) => {
+      e.preventDefault();
+      pick(it);
+    };
+    d.onmouseenter = () => {
+      hover = i;
+      roll(d, true);
+    };
+    d.onmouseleave = () => {
+      if (hover === i) hover = -1;
+      roll(d, i === sel);
+    };
+    return d;
+  }
+  function roll(d, on) {
+    if (on && d.classList.contains('mm-run')) return;
+    const nm = d.children[1],
+      m = on && nm ? core.marquee(nm.scrollWidth - nm.clientWidth) : null;
+    if (m) for (const k in m.vars) d.style.setProperty(k, m.vars[k]);
+    d.classList.toggle('mm-run', !!m);
+  }
   // In translation keys such as 'All@@tiers' the part after "@@" is a note for translators (one English
   // word, several meanings); it is part of the key and is never shown (see i18n.js).
   function renderList() {
-    const l = $('list');
+    const l = $('list'),
+      top = l.scrollTop;
     l.innerHTML = '';
-    if (items.length || searched || quickOpen) {
+    const open = items.length || searched || quickOpen;
+    if (open) {
       const row = document.createElement('div');
       row.className = 'mm-tiers';
       for (let n = 0; n <= 10; n++) {
@@ -322,35 +399,60 @@
       }
       if (grp && quickOpen) {
         const g = document.createElement('span');
-        g.textContent = '⚓';
+        g.innerHTML = ICON('anchor', '⚓');
         g.title = grp.label;
-        if (state && state.selected && state.selected_kind === 'grp') g.className = 'on';
+        if (isChosen(grp)) g.className = 'on';
         g.onmousedown = (e) => {
           e.preventDefault();
-          chooseItem(grp);
+          pick(grp);
         };
         row.appendChild(g);
       }
       l.appendChild(row);
-    }
-    items.forEach((it, i) => {
-      const d = document.createElement('div');
-      d.textContent = (it.kind === 'grp' ? '⚓ ' : '') + it.label;
-      d.className = (i === sel ? 'sel' : '') + (it.kind === 'grp' ? ' mm-grp' : '');
-      d.onmousedown = (e) => {
-        e.preventDefault();
-        choose(i);
+      const chosen = chosenList(),
+        more = items.filter((it) => !isChosen(it));
+      rows = chosen.concat(more);
+      const fresh = searched ? more.filter((it) => it.kind !== 'grp') : [];
+      const acts = document.createElement('div');
+      acts.className = 'mm-acts';
+      const act = (cls, text, hidden, fn) => {
+        const s = document.createElement('span');
+        s.className = cls;
+        s.textContent = text;
+        s.hidden = hidden;
+        if (fn)
+          s.onmousedown = (e) => {
+            e.preventDefault();
+            fn();
+          };
+        acts.appendChild(s);
       };
-      l.appendChild(d);
-    });
-    if (!items.length && searched) {
-      const d = document.createElement('div');
-      d.className = 'mm-empty';
-      d.textContent = tier ? T('No T{tier} results', { tier }) : T('Nothing found');
-      l.appendChild(d);
-    }
-    l.hidden = !items.length && !searched && !quickOpen;
-    $('qx').hidden = !$('q').value && !(state && state.selected);
+      act('mm-all', T('Select all'), !fresh.length, () => pickAll(fresh));
+      act('mm-cnt', T('selected {n}', { n: chosen.length }), !chosen.length);
+      act('mm-clear', T('Clear all'), !chosen.length, () => clearSelection(false));
+      act('mm-done', T('Done') + ' ↵', false, finish);
+      l.appendChild(acts);
+      rows.forEach((it, i) => l.appendChild(pickRow(it, i)));
+      if (!items.length && searched) {
+        const d = document.createElement('div');
+        d.className = 'mm-empty';
+        d.textContent = tier ? T('No T{tier} results', { tier }) : T('Nothing found');
+        l.appendChild(d);
+      }
+    } else rows = [];
+    l.hidden = !open;
+    l.scrollTop = top;
+    if (open)
+      Array.from(l.children)
+        .filter((c) => c.classList.contains('mm-pick'))
+        .forEach((d, i) => {
+          if (i === hover || i === sel) roll(d, true);
+        });
+    showCount();
+  }
+  function reveal() {
+    const s = Array.from($('list').children).find((c) => c.classList.contains('sel'));
+    if (s) s.scrollIntoView({ block: 'nearest' });
   }
   function closeList() {
     clearTimeout(timer);
@@ -359,11 +461,26 @@
     grp = null;
     searched = '';
     quickOpen = false;
+    sel = -1;
+    hover = -1;
     renderList();
   }
-  function quickText() {
+  let savedQuery = null;
+  function saveQuery() {
     const v = $('q').value.trim();
-    return !v || !!(state && state.selected && state.label && v === state.label);
+    if (state && v !== savedQuery) {
+      savedQuery = v;
+      state.query = v;
+      safe(api().set_query(v));
+    }
+  }
+  function finish() {
+    saveQuery();
+    closeList();
+    done();
+  }
+  function quickText() {
+    return !$('q').value.trim();
   }
   async function showQuick() {
     clearTimeout(timer);
@@ -377,6 +494,7 @@
     searched = '';
     quickOpen = true;
     renderList();
+    $('list').scrollTop = 0;
   }
   function runSearch() {
     clearTimeout(timer);
@@ -393,6 +511,7 @@
       searched = q;
       quickOpen = false;
       renderList();
+      $('list').scrollTop = 0;
     })();
     searching = p;
     p.finally(() => {
@@ -410,31 +529,65 @@
       lastSel = selection();
     }
   }
-  function choose(i) {
-    return chooseItem(items[i]);
+  let pickChain = Promise.resolve();
+  function pick(it) {
+    const p = pickChain.then(() => pickNow(it));
+    pickChain = p.catch(() => {});
+    return p;
   }
-  async function chooseItem(it) {
-    if (!it) return;
-    $('q').value = it.label;
-    closeList();
+  async function pickNow(it) {
+    if (!it || !state) return;
     msg('');
-    if (state) {
-      state.selected = true;
-      state.selected_kind = it.kind;
-      state.label = it.label;
-    }
     await withSelecting(async () => {
-      const r = await safe(api().select(it.kind, it.id));
-      if (r && r.note) msg(r.note, MSG_LONG);
+      const r = await safe(api().pick(it.kind, it.id));
+      if (!r) return;
+      if (r.error) {
+        msg(r.error, MSG_LONG);
+        return;
+      }
+      state.chosen = Array.isArray(r.chosen) ? r.chosen : [];
+      state.selected = state.chosen.length > 0;
+      state.selected_kind = state.selected ? state.chosen[state.chosen.length - 1].kind : '';
       await setUrl(r, true);
     });
     renderList();
-    done();
+    if (sel >= 0) {
+      sel = rows.findIndex((r) => r.kind === it.kind && r.id === it.id);
+      renderList();
+    }
   }
-  async function clearSelection() {
-    $('q').value = '';
-    closeList();
+  function pickAll(list) {
+    const p = pickChain.then(() => pickAllNow(list));
+    pickChain = p.catch(() => {});
+    return p;
+  }
+  async function pickAllNow(list) {
+    if (!state || !list.length) return;
+    msg('');
+    await withSelecting(async () => {
+      const r = await safe(api().pick_all(list.map((it) => [it.kind, it.id])));
+      if (!r) return;
+      if (r.error) {
+        msg(r.error, MSG_LONG);
+        return;
+      }
+      state.chosen = Array.isArray(r.chosen) ? r.chosen : [];
+      state.selected = state.chosen.length > 0;
+      state.selected_kind = state.selected ? state.chosen[state.chosen.length - 1].kind : '';
+      if (r.skipped > 0) msg(T('No more than 20 at once — not ticked: {n}', { n: r.skipped }), MSG_LONG);
+      await setUrl(r, true);
+    });
+    sel = -1;
+    renderList();
+  }
+  async function clearSelection(clearText = true) {
+    if (clearText) {
+      $('q').value = '';
+      closeList();
+      saveQuery();
+    }
     if (state) {
+      state.chosen = [];
       state.selected = false;
       state.selected_kind = '';
       state.label = '';
@@ -445,7 +598,7 @@
       if (r && !r.error) msg(T('Selection cleared'), MSG_SHORT);
       await setUrl(r, true);
     });
-    done();
+    if (clearText) done();
   }
   $('q').addEventListener('input', () => {
     clearTimeout(timer);
@@ -458,46 +611,43 @@
       showQuick();
       return;
     }
+    sel = -1;
     timer = setTimeout(runSearch, SEARCH_DEBOUNCE);
   });
   $('q').addEventListener('keydown', async (e) => {
-    if (e.key === 'ArrowDown' && items.length) {
-      sel = (sel + 1) % items.length;
+    const arrow = e.key === 'ArrowDown' || e.key === 'ArrowUp';
+    if (arrow) e.preventDefault();
+    if (e.key === 'Enter' && e.repeat) return;
+    if ((arrow || e.key === 'Enter') && timer) await runSearch();
+    if (e.key === 'ArrowDown' && rows.length) {
+      sel = (sel + 1) % rows.length;
       renderList();
-      e.preventDefault();
-    } else if (e.key === 'ArrowUp' && items.length) {
-      sel = (sel - 1 + items.length) % items.length;
+      reveal();
+    } else if (e.key === 'ArrowUp' && rows.length) {
+      sel = (sel - 1 + rows.length) % rows.length;
       renderList();
-      e.preventDefault();
+      reveal();
     } else if (e.key === 'Enter') {
-      if (e.repeat) return;
-      if (quickOpen && sel >= 0 && items[sel]) {
-        choose(sel);
+      if (sel >= 0 && rows[sel]) {
+        pick(rows[sel]);
         return;
       }
-      if (quickText()) {
-        if (!$('q').value.trim()) {
-          if (state && state.selected) clearSelection();
-        } else closeList();
+      if (quickText() && chosenList().length) {
+        clearSelection();
         return;
       }
-      if (timer) await runSearch();
-      else if (searching) await searching;
-      if (searched !== $('q').value.trim()) return;
-      if (items.length) choose(sel < 0 ? 0 : sel);
-    } else if (e.key === 'Escape') {
-      closeList();
-      done();
-    }
+      finish();
+    } else if (e.key === 'Escape') finish();
   });
   $('q').addEventListener('focus', () => {
-    setTimeout(() => {
-      if (document.activeElement === $('q')) $('q').select();
-    }, 0);
     if (quickText()) showQuick();
-    if (window.__mm.closePrice) window.__mm.closePrice();
+    else runSearch();
   });
-  $('q').addEventListener('blur', closeList);
+  $('q').addEventListener('blur', () => {
+    saveQuery();
+    closeList();
+  });
+  $('list').addEventListener('mousedown', (e) => e.preventDefault());
   $('qx').addEventListener('mousedown', (e) => {
     e.preventDefault();
     clearSelection();
@@ -740,6 +890,72 @@
       if (r && r.error) msg(r.error, MSG_LONG);
     }
   };
+  // "Update names": in-game names of the selected language are downloaded from the studio's repository
+  // (names.py). The program answers {result: 'same'|'updated', date}, {own: true, date} when the file in
+  // the reference is the user's own (a second click within ASK_MS replaces it), or {error}.
+  const ASK_MS = 10000;
+  const dateText = (d) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || '');
+    return !m ? '' : I18N.lang() === 'ru' ? `${m[3]}.${m[2]}.${m[1]}` : d;
+  };
+  let namesAsk = false,
+    namesAskTimer = null,
+    namesBusy = false;
+  function namesTitle(date) {
+    $('names').title = date
+      ? T('Update game names (downloaded version: {date})', { date: dateText(date) })
+      : T('Download game names for this language');
+  }
+  function namesAsking(on) {
+    namesAsk = on;
+    clearTimeout(namesAskTimer);
+    namesAskTimer = null;
+    $('names').classList[on ? 'add' : 'remove']('mm-ask');
+  }
+  function showNames(n) {
+    $('names').hidden = !n;
+    if (n) namesTitle(n.date);
+  }
+  $('names').hidden = I18N.lang() === 'en';
+  $('names').onclick = async () => {
+    if (namesBusy) return;
+    const replace = namesAsk;
+    namesAsking(false);
+    namesBusy = true;
+    $('names').disabled = true;
+    let r;
+    try {
+      r = await safe(api().update_names(replace));
+    } finally {
+      namesBusy = false;
+      $('names').disabled = false;
+    }
+    if (!r) return;
+    if (r.error) {
+      msg(r.error, MSG_LONG);
+      return;
+    }
+    const date = dateText(r.date);
+    if (r.own) {
+      namesAsking(true);
+      namesAskTimer = setTimeout(() => namesAsking(false), ASK_MS);
+      msg(
+        T(
+          "Your own names file is in the reference. Press again to replace it with the studio's file (version of {date})",
+          { date },
+        ),
+        ASK_MS,
+      );
+      return;
+    }
+    if (r.result === 'updated') namesTitle(r.date);
+    msg(
+      r.result === 'updated'
+        ? T('Names updated, version of {date}', { date })
+        : T('Your names are up to date, version of {date}', { date }),
+      MSG_LONG,
+    );
+  };
   const ALPHAS = [100, 85, 70, 55];
   function showAlpha(a) {
     menu.querySelectorAll('[data-alpha]').forEach((b) => b.classList.toggle('on', +b.dataset.alpha === a));
@@ -805,7 +1021,7 @@
   }
 
   function placeNotes() {
-    const open = !menu.hidden ? menu : !price.hidden ? price : null;
+    const open = !menu.hidden ? menu : null;
     notes.style.top = open ? Math.ceil(open.getBoundingClientRect().bottom + 2) + 'px' : '';
   }
   window.addEventListener('resize', placeNotes);
@@ -854,7 +1070,6 @@
       closeMenu();
       return;
     }
-    if (window.__mm.closePrice) window.__mm.closePrice();
     menu.hidden = false;
     $('gear').classList.add('on');
     placeNotes();
@@ -872,7 +1087,6 @@
     (e) => {
       if (e.key !== 'Escape') return;
       if (!menu.hidden) closeMenu();
-      if (!price.hidden && window.__mm.closePrice) window.__mm.closePrice();
     },
     true,
   );
@@ -920,6 +1134,18 @@
     const r = await safe(api().open_calc());
     if (r && r.error) msg(r.error, MSG_SHORT);
   };
+  let infoBusy = false;
+  $('price-btn').onclick = async () => {
+    if (infoBusy) return;
+    infoBusy = true;
+    let r;
+    try {
+      r = await safe(api().open_info());
+    } finally {
+      infoBusy = false;
+    }
+    if (r && r.error) msg(r.error, MSG_SHORT);
+  };
   $('min').onclick = async () => {
     if ($('min').disabled) return;
     const r = await safe(api().hide());
@@ -952,7 +1178,7 @@
         state.selected = false;
         state.selected_kind = '';
         state.label = '';
-        $('q').value = '';
+        state.chosen = [];
         renderList();
         safe(api().select(null, null));
       }
@@ -1120,8 +1346,6 @@
     el,
     closeMenu,
     placeNotes,
-    price,
-    closePrice: null,
   };
 
   async function init() {
@@ -1149,8 +1373,10 @@
     showAlpha(state.alpha);
     showAuto(!!state.auto_hide);
     showUnpack(state.calc_hide_unpack);
+    showNames(state.names);
     tier = +state.search_tier || 0;
-    if (state.label) $('q').value = state.label;
+    $('q').value = state.query || '';
+    savedQuery = $('q').value;
     if (state.hotkey_checked) window.setHotkeyState(!!state.hotkey_ok);
     if (state.fatal) window.showFatal(state.fatal);
     renderList();

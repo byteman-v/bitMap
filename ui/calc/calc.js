@@ -11,7 +11,7 @@
   // player's levels and tools.
   const SAVE_MS = 500;
   const RETRY_MS = 5000;
-  const POLL_MS = 500;
+  const POLL_MS = 120;
   const LANG_WAIT_MS = 2000;
   const ME_MS = 60000;
   const GRIP_MS = 50;
@@ -114,7 +114,8 @@
     unsaved = false,
     saving = null,
     stateOk = false;
-  const stateText = () => JSON.stringify({ work: st.work, saved: st.saved });
+  const stateText = () =>
+    JSON.stringify(Object.assign({ work: st.work, saved: st.saved, tab: wtab }, infoOn ? info.state() : infoKept));
   function save() {
     unsaved = true;
     clearTimeout(saveTimer);
@@ -225,6 +226,61 @@
     asking = null;
     showAsk();
   };
+
+  // Window tabs: "Calculator" (#body) and "Info" (#info, drawn by info.js - window.calcInfo). Switching hides one
+  // area and shows the other; the calculation stays in the DOM untouched. The open tab and what Info showed
+  // last are saved with the calculations.
+  const info = window.calcInfo || null;
+  let wtab = 0,
+    infoOn = false,
+    infoKept = {};
+  function markWTab() {
+    $('wtab0').classList.toggle('on', wtab === 0);
+    $('wtab1').classList.toggle('on', wtab === 1);
+    $('body').hidden = wtab === 1;
+    $('info').hidden = wtab !== 1;
+  }
+  function setWTab(i, o = {}) {
+    const was = wtab;
+    wtab = i;
+    markWTab();
+    if (i === 1 && infoOn && o.show !== false) info.show();
+    if (was !== i && o.save !== false) save();
+  }
+  $('wtab0').onclick = () => setWTab(0);
+  $('wtab1').onclick = () => setWTab(1);
+  markWTab();
+  function startInfo(s) {
+    s = s || {};
+    infoKept = { info: s.info || null, info_q: s.info_q || '', info_tier: s.info_tier || 0 };
+    if (info) {
+      info.init(
+        {
+          box: $('info'),
+          api,
+          safe,
+          el,
+          note,
+          changed: save,
+          calc: (kind, id, qty) => {
+            setWTab(0);
+            applyRequest({ kind, id, qty });
+          },
+        },
+        s,
+      );
+      infoOn = true;
+    }
+    if (s.tab === 1) setWTab(1, { save: false });
+  }
+  function applyInfo(r) {
+    const item = Number.isInteger(r.kind) && Number.isInteger(r.id);
+    setWTab(1, { show: !item });
+    if (!item || !infoOn) return;
+    Promise.resolve(info.open(r.kind, r.id)).then((ok) => {
+      if (ok === false) info.show();
+    }, fail);
+  }
 
   const tabs = () => [TX('Select'), TX('Gather'), TX('Craft')],
     none = () => TX('nothing found');
@@ -436,12 +492,12 @@
       marked = R.eff.has(here),
       pl = el('span', 'pl' + (own ? ' on' : marked ? ' auto' : ''), marked ? '✓' : '+');
     pl.title = own
-      ? TX('Remove from the total')
+      ? TX('Remove from the total, with everything marked below')
       : marked
         ? TX('Marked automatically: something below is marked. Click to pin')
         : TX('Add this place of the tree to the total (everything above gets marked automatically)');
     pl.onclick = () => {
-      own ? c.plus.splice(c.plus.indexOf(here), 1) : c.plus.push(here);
+      K.toggleMark(c, here);
       changed();
     };
     return { pl, own, marked };
@@ -878,7 +934,9 @@
         editNew = c.id;
         renderSaved();
       };
-      row.append(el('span', 'nm', c.name), ren, get, del);
+      const nm = el('span', 'nm', c.name);
+      nm.title = c.name;
+      row.append(nm, ren, get, del);
     }
     return row;
   }
@@ -1044,7 +1102,11 @@
         if (!(r && r.close)) showUnwritten(r);
         if (r && r.close) await closeNow();
         else if (r && r.data) await loadData();
-        else if (r && Number.isInteger(r.kind) && Number.isInteger(r.id)) applyRequest(r);
+        else if (r && r.info === true) applyInfo(r);
+        else if (r && Number.isInteger(r.kind) && Number.isInteger(r.id)) {
+          setWTab(0);
+          applyRequest(r);
+        } else if (r && r.show === true) setWTab(0);
       } catch (e) {
         fail(e);
       } finally {
@@ -1164,7 +1226,25 @@
       again();
     }
   }
-  $('closeBtn').onclick = closeNow;
+  let hiding = false;
+  async function hideNow() {
+    if (hiding || closing) return;
+    hiding = true;
+    try {
+      await Promise.race([flush(), new Promise((r) => setTimeout(r, 1500))]);
+    } catch (e) {}
+    const done = () => {
+      hiding = false;
+    };
+    try {
+      const p = api().hide();
+      if (p && p.then) p.then(done, done);
+      else done();
+    } catch (e) {
+      done();
+    }
+  }
+  $('closeBtn').onclick = hideNow;
 
   const help = () => [
     [
@@ -1296,10 +1376,12 @@
     try {
       s = await api().state();
     } catch (e) {}
-    if (s && Array.isArray(s.saved)) {
+    const ok = !!s && Array.isArray(s.saved);
+    if (ok) {
       st = { work: s.work || null, saved: s.saved };
       stateOk = true;
     } else note(noState());
+    startInfo(ok ? s : null);
   }
   async function reportReady() {
     let font = false;
@@ -1358,6 +1440,7 @@
       fail(e);
     }
     setInterval(poll, POLL_MS);
+    window.mmCalcPoll = poll;
     setInterval(() => loadMe(false), ME_MS);
     await reportReady();
   }

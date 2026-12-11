@@ -1,10 +1,6 @@
-# Part of the minimap Api (a mixin): the price card - the item comes from the page or from the clipboard,
-# names and recipes from the local reference, prices from the bitjita market API.
-import time
-
-from minimap_lib import catalog, i18n, mapurl, price, settings as cfg
-
-FRESH_MIN_GAP = 2.0
+# Part of the minimap Api (a mixin): the Info button and the "my markets" setting. The item card itself
+# (names, recipes, prices, item search) lives in the calculator window, on its Info tab (infoapi.InfoApi).
+from minimap_lib import calclaunch, i18n, mapurl, price, settings as cfg
 
 
 class PriceApi:
@@ -16,102 +12,30 @@ class PriceApi:
         text = cfg.markets_text(regions)
         if text != self.settings.my_markets:
             self.settings.my_markets = text
-            with self._price_lock:
-                self._price_cache = price.PriceCache()
             self._persist()
         return {"my_markets": list(cfg.market_ids(self.settings.my_markets))}
 
-    def _ru_names(self):
-        ru = self._ru
-        if ru is None:
-            ru = catalog.ru_or_empty(self._ref, log=self.note_once)
-            self._ru = ru
-        return ru
-
-    def _item(self, kind, id_):
-        if kind is not None and id_ is not None:
-            return kind, id_
-        return price.parse_clip(self._clipboard())
-
-    def price_local(self, kind=None, id_=None):
-        self._refresh_ref()
-        parsed = self._item(kind, id_)
-        if parsed is None:
-            return {"error": i18n.t("Copy an item link first: in-game Compendium → 🔗 button at the top right")}
-        kind, id_ = parsed
-        vid = 0 if kind == "item" else 1
+    # Info button. The item link in the clipboard is sent along only if it was copied after the last time
+    # the button opened a link (clipboard change number); otherwise the tab shows what it showed last. An
+    # unknown change number keeps the old rule: a link always opens. Same rate limit as open_calc.
+    def open_info(self):
+        with self._calc_lock:
+            now = self._calc_clock()
+            if self._calc_at is not None and now - self._calc_at < calclaunch.OPEN_MIN_GAP:
+                return {"error": calclaunch.too_often()}
+            self._calc_at = now
+        req = calclaunch.make_info_request()
         try:
-            en = self._uses.name(vid, id_)
+            seq = self._clip_seq()
+            parsed = price.parse_clip(self._clipboard())
+            if parsed is not None and (seq is None or seq != self._link_seq):
+                with_item = calclaunch.make_info_request(0 if parsed[0] == "item" else 1, parsed[1])
+                if with_item is not None:
+                    req, self._link_seq = with_item, seq
         except Exception as e:
-            self.note_once(f"name of {kind}={id_}: {type(e).__name__}: {e}")
-            en = None
+            self.note_once(f"info: clipboard: {type(e).__name__}: {e}")
         try:
-            uses, more = self._uses.uses_with_more(vid, id_)
+            return self._calc.open(req)
         except Exception as e:
-            self.note_once(f"what is made from {kind}={id_}: {type(e).__name__}: {e}")
-            uses, more = [], 0
-        try:
-            needs, needs_more, extract = self._uses.sources(vid, id_)
-        except Exception as e:
-            self.note_once(f"what {kind}={id_} is made from: {type(e).__name__}: {e}")
-            needs, needs_more, extract = [], 0, []
-        try:
-            info = self._info.info(vid, id_)
-        except Exception as e:
-            self.note_once(f"stats of {kind}={id_}: {type(e).__name__}: {e}")
-            info = {"facts": [], "desc": None}
-        label = i18n.t("item {id}", id=id_) if kind == "item" else i18n.t("cargo {id}", id=id_)
-        return {
-            "kind": kind,
-            "id": id_,
-            "name": (self._ru_names().get(en) or en) if en else label,
-            "name_en": en or "",
-            "uses": uses,
-            "uses_more": more,
-            "needs": needs,
-            "needs_more": needs_more,
-            "extract": extract,
-            "info": info,
-        }
-
-    # Prices by region, from the cache or the network. Two locks: _price_net_lock lets one market request
-    # run at a time (a second caller waits and then finds the card in the cache); _price_lock guards only
-    # the cache and is not held during the request, so other calls are not blocked by the network.
-    # fresh=True skips the cache, at most once per FRESH_MIN_GAP; an early repeat is served as a normal call.
-    # If the reference was reloaded during the request the card is returned but not cached.
-    def price(self, kind=None, id_=None, fresh=False):
-        self._refresh_ref()
-        parsed = self._item(kind, id_)
-        if parsed is None:
-            return {"error": i18n.t("Copy an item link first: in-game Compendium → 🔗 button at the top right")}
-        kind, id_ = parsed
-        with self._price_net_lock:
-            with self._price_lock:
-                cache = self._price_cache
-                mine = cfg.market_ids(self.settings.my_markets)
-                now = time.monotonic()
-                if fresh and self._fresh_at is not None and now - self._fresh_at < FRESH_MIN_GAP:
-                    fresh = False
-                card = None if fresh else cache.get(kind, id_)
-                if card is not None:
-                    return card
-                if fresh:
-                    self._fresh_at = now
-            try:
-                card = price.build_card(
-                    kind, id_, self._price_fetch, self._ru_names(), time.strftime("%H:%M"), mine=mine
-                )
-            except Exception as e:
-                self.note_once(f"price of {kind}={id_}: {type(e).__name__}: {e}")
-                if getattr(e, "code", None) == 429:
-                    return {"error": i18n.t("bitjita asks to slow down — try again in a minute")}
-                return {"error": i18n.t("no connection to bitjita")}
-            try:
-                card["uses"], card["uses_more"] = self._uses.uses_with_more(0 if kind == "item" else 1, id_)
-            except Exception as e:
-                self.note_once(f"what is made from {kind}={id_}: {type(e).__name__}: {e}")
-                card["uses"], card["uses_more"] = [], 0
-            with self._price_lock:
-                if self._price_cache is cache:
-                    cache.put(kind, id_, card)
-            return card
+            self.note_once(f"calculator: {type(e).__name__}: {e}")
+            return {"error": i18n.t("The calculator did not open")}

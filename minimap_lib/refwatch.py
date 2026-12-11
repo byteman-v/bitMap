@@ -34,6 +34,11 @@ class RefStamp:
             out.append((p.name, st.st_mtime_ns, st.st_size))
         return tuple(sorted(out))
 
+    # Something was written into the reference just now (names.py): the next changed() compares for real
+    # instead of waiting out the interval.
+    def expire(self):
+        self._last_check = None
+
     def changed(self):
         now = self._clock()
         if self._last_check is not None and now - self._last_check < self._interval:

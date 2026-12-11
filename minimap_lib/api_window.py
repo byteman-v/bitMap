@@ -1,8 +1,9 @@
 # Part of the minimap Api (a mixin): the window - opacity, hide/show, close and reset, size, focus,
 # automatic hiding when the game is not the active window.
 import dataclasses
+import time
 
-from minimap_lib import calclaunch, consts, i18n, settings as cfg
+from minimap_lib import calclaunch, consts, i18n, names, settings as cfg
 from minimap_lib.consts import ALPHA_STEPS, GAME_EXE
 
 
@@ -83,6 +84,65 @@ class WindowApi:
             self.restart_requested = self.restart_keep = False
             raise
         return {"lang": lang, "restart": True}
+
+    # In-game names of the selected language (names.py). update_names is the "Update names" button of the
+    # menu: at most one request per NAMES_MIN_GAP seconds whatever the page sends. autoload_names runs once
+    # at startup, in its own thread, and downloads the file only when the language has none.
+    NAMES_MIN_GAP = 5.0
+    _names_update = staticmethod(names.update)
+    _names_clock = staticmethod(time.monotonic)
+    _names_at = None
+    _names_asked = False
+    _names_auto = False
+
+    def _names_fetch(self, replace):
+        try:
+            r = self._names_update(self._ref, self.settings.lang, replace_own=replace)
+        except names.NamesError as e:
+            self.note_once(str(e))
+            return {
+                "error": i18n.t("The studio has no names file for this language yet")
+                if e.missing
+                else i18n.t("Names were not downloaded — no connection to GitHub")
+            }
+        if r.get("result") == "updated":
+            self._ref_stamp.expire()
+        return r
+
+    def update_names(self, replace=False):
+        if self.settings.lang == i18n.DEFAULT:
+            return {"error": i18n.t("English names need no file")}
+        now = self._names_clock()
+        confirm, self._names_asked = replace is True and self._names_asked, False
+        if not confirm and self._names_at is not None and now - self._names_at < self.NAMES_MIN_GAP:
+            return {"error": i18n.t("Too often — wait a few seconds")}
+        self._names_at = now
+        r = self._names_fetch(replace is True)
+        if r.get("result") == "own":
+            self._names_asked = True
+            return {"own": True, "date": r.get("date")}
+        return r
+
+    def autoload_names(self):
+        if self._names_auto or self.settings.lang == i18n.DEFAULT:
+            return False
+        self._names_auto = True
+        try:
+            if names.status(self._ref, self.settings.lang)["file"]:
+                return False
+            return self._names_fetch(False).get("result") == "updated"
+        except Exception as e:
+            self.note_once(f"names: {type(e).__name__}: {e}")
+            return False
+
+    def _names_state(self):
+        if self.settings.lang == i18n.DEFAULT:
+            return None
+        try:
+            st = names.status(self._ref, self.settings.lang)
+        except Exception:
+            return {"file": False, "date": None}
+        return {"file": st["file"], "date": st["date"]}
 
     def done_typing(self):
         w, t = self._win, self._prev_fg

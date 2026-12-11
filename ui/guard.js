@@ -36,7 +36,7 @@
       if (
         (e.key === 'l' || e.key === 'L') &&
         !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) &&
-        !(t && t.closest && t.closest('#mm-bar, #mm-menu, #mm-price'))
+        !(t && t.closest && t.closest('#mm-bar, #mm-menu'))
       )
         userPanel = !panelOpen();
     },

@@ -35,6 +35,8 @@ REC_TEXT_MAX = 40_000
 TEXT_MAX = 5_000_000
 QTY_MAX = 1_000_000
 WIN_MAX = 1_000_000
+INFO_Q_MAX = 80
+ID_MAX = 999_999_999_999
 BAD_KEEP = 3
 
 
@@ -131,12 +133,37 @@ def _newest(items):
     return sorted(by_id.values(), key=lambda c: -c["ts"]), cut
 
 
+# The Info tab of the window: "info" - the last item shown {"kind": 0|1, "id"}, "info_q" / "info_tier" - the
+# search query and tier, "tab" - 1 when the Info tab is open. Only valid non-default values are kept, so a
+# state without them (and every file written before 0.2.0) keeps its old shape.
+def _info(raw):
+    out = {}
+    item = raw.get("info")
+    if (
+        isinstance(item, dict)
+        and type(item.get("kind")) is int
+        and item["kind"] in (0, 1)
+        and type(item.get("id")) is int
+        and 1 <= item["id"] <= ID_MAX
+    ):
+        out["info"] = {"kind": item["kind"], "id": item["id"]}
+    q = raw.get("info_q")
+    if isinstance(q, str) and q:
+        out["info_q"] = _CTRL.sub(" ", q)[:INFO_Q_MAX]
+    tier = raw.get("info_tier")
+    if type(tier) is int and 1 <= tier <= 10:
+        out["info_tier"] = tier
+    if type(raw.get("tab")) is int and raw["tab"] == 1:
+        out["tab"] = 1
+    return out
+
+
 def clean(raw):
     if not isinstance(raw, dict) or not isinstance(raw.get("saved"), list):
         return None, True
     saved, cut = _newest(raw["saved"])
     work, work_cut = (None, False) if raw.get("work") is None else _calc(raw["work"])
-    return {"work": work, "saved": saved[:KEEP]}, cut or work_cut or len(saved) > KEEP
+    return dict({"work": work, "saved": saved[:KEEP]}, **_info(raw)), cut or work_cut or len(saved) > KEEP
 
 
 def from_old(raw):

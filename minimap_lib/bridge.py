@@ -20,6 +20,7 @@ from minimap_lib.settings import HOME_MAX
 
 KINDS = ("res", "mob")
 MAX_QUERY = 64
+PICK_ALL_MAX = 15
 MAX_NAME = 64
 MAX_HASH = 300
 MAX_LOG = 500
@@ -129,13 +130,14 @@ def bad_input():
 
 # The facade handed to pywebview as js_api. __slots__ = () and a closure over api: there is no attribute
 # through which a dotted name could reach the real object. What each method checks before passing on:
-#   search / set_search_tier - query cut to MAX_QUERY chars, no control chars; tier is an int 1..10;
-#   select - kind is "res", "mob" or "grp" and the id is a string of digits; empty kind clears the selection;
+#   search / set_search_tier - query cut to MAX_QUERY chars, no control chars; tier
+#     is an int 1..10 (0..10 for the set_ methods);
+#   select / pick - kind is "res", "mob" or "grp" and the id is a string of digits; for select an empty kind
+#     clears the selection, for pick it is refused; set_query - text cut to MAX_QUERY chars, no control chars;
 #   set_region - up to 3 digits; set_home - a "zoom/N/E" map view with coordinates inside the world;
 #   set_my_markets - list of known region numbers without repeats;
 #   find_player / choose_player - nickname cut to MAX_NAME chars, player id is up to 20 ASCII digits;
-#   price / price_local / open_calc - item kind and a positive int id within bounds, flags are real booleans,
-#     quantity is an int 1..1,000,000;
+#   open_calc - item kind and a positive int id within bounds, quantity is an int 1..1,000,000; open_info - no input;
 #   set_site / set_lang - value from the known list; set_alpha - int; resize_to - finite numbers;
 #   report_view / log_once - plain text with a length cap; set_follow / set_auto_hide - only True counts.
 # Bad input returns {"error": ...} instead of raising.
@@ -165,6 +167,30 @@ def make_bridge(api):
             if kind not in KINDS or i is None:
                 return bad_input()
             return api.select(kind, int(i))
+
+        def pick(self, kind, id):
+            i = digits(id, 10)
+            if kind == "grp":
+                return api.pick("grp", 1) if i == "1" else bad_input()
+            if kind not in KINDS or i is None:
+                return bad_input()
+            return api.pick(kind, int(i))
+
+        def pick_all(self, items):
+            if not isinstance(items, (list, tuple)) or len(items) > PICK_ALL_MAX:
+                return bad_input()
+            out = []
+            for it in items:
+                if not isinstance(it, (list, tuple)) or len(it) != 2 or it[0] not in KINDS:
+                    return bad_input()
+                i = digits(it[1], 10)
+                if i is None or int(i) < 1:
+                    return bad_input()
+                out.append((it[0], int(i)))
+            return api.pick_all(out)
+
+        def set_query(self, query):
+            return api.set_query(text(query, MAX_QUERY))
 
         def set_region(self, region):
             r = digits(region, 3)
@@ -205,13 +231,8 @@ def make_bridge(api):
         def xp(self):
             return api.xp()
 
-        def price(self, kind=None, id=None, fresh=False):
-            if fresh is not True and fresh is not False:
-                return bad_input()
-            return api.price(*item, fresh=fresh) if (item := explicit_item(kind, id)) is not None else bad_input()
-
-        def price_local(self, kind=None, id=None):
-            return api.price_local(*item) if (item := explicit_item(kind, id)) is not None else bad_input()
+        def open_info(self):
+            return api.open_info()
 
         def open_calc(self, kind=None, id=None, qty=1):
             if kind is None and id is None:
@@ -265,6 +286,11 @@ def make_bridge(api):
             if not (isinstance(lang, str) and lang in i18n.LANGS):
                 return bad_input()
             return api.set_lang(lang)
+
+        def update_names(self, replace=False):
+            if replace is not True and replace is not False:
+                return bad_input()
+            return api.update_names(replace)
 
         def done_typing(self):
             return api.done_typing()

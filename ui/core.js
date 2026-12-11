@@ -347,6 +347,27 @@
     return null;
   }
 
+  // One loop is a single CSS animation: hold at the start, move at a constant speed, hold at the end; the holds
+  // are encoded in a linear() easing curve because keyframe percentages cannot use variables.
+  const MARQUEE_SPEED = 45;
+  const MARQUEE_MIN_MOVE = 1;
+  const MARQUEE_HOLD_START = 0.5;
+  const MARQUEE_HOLD_END = 0.8;
+  const pct = (v) => +(v * 100).toFixed(2) + '%';
+  function marquee(dist) {
+    if (typeof dist !== 'number' || !(dist >= 1)) return null;
+    const move = Math.max(MARQUEE_MIN_MOVE, dist / MARQUEE_SPEED);
+    const cycle = +(MARQUEE_HOLD_START + move + MARQUEE_HOLD_END).toFixed(3);
+    const ease = `linear(0, 0 ${pct(MARQUEE_HOLD_START / cycle)}, 1 ${pct((MARQUEE_HOLD_START + move) / cycle)}, 1)`;
+    return {
+      x: dist,
+      move,
+      cycle,
+      ease,
+      vars: { '--mmrun-x': -dist + 'px', '--mmrun-t': cycle + 's', '--mmrun-ease': ease },
+    };
+  }
+
   const api = {
     switchOn,
     mergePlotColors,
@@ -376,6 +397,7 @@
     stepDots,
     heading,
     arrowPoints,
+    marquee,
   };
   if (typeof module === 'object' && module && module.exports && typeof window === 'undefined') module.exports = api;
   else root.mmCore = api;

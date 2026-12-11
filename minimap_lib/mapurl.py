@@ -35,7 +35,7 @@ def bcm_zoom(z):
 # bitcraftmap.com URL. Query parameters as the site reads them on page load: center=N,E and zoom - the
 # view; regionId; resourceId / enemyId - ids from the game reference (a resource group is a comma list);
 # playerId - the player marker; followPlayer=1 - follow the player.
-def bcm_url(kind, id, region, player_id, follow, view=None):
+def bcm_url(kind, id, region, player_id, follow, view=None, mob=None):
     parts = []
     if view:
         z, n, e = view
@@ -46,6 +46,8 @@ def bcm_url(kind, id, region, player_id, follow, view=None):
             id = ",".join(str(int(x)) for x in id) or None
         if id is not None:
             parts.append(f"{'resourceId' if kind == 'res' else 'enemyId'}={id}")
+    if mob:
+        parts.append("enemyId=" + ",".join(str(int(x)) for x in mob))
     if player_id:
         parts.append(f"playerId={quote(str(player_id), safe='')}")
         if follow:
@@ -57,9 +59,9 @@ def bcm_url(kind, id, region, player_id, follow, view=None):
 # pid= and follow=1. The order is the one the map itself writes, so its own rewrite does not change the
 # string. pid/follow are added only when following: with pid the map flies to the player on load and
 # overrides the saved view. The map reads them only on load, so changing them needs a page reload.
-def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE):
+def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE, mob=None):
     if site == "bitcraftmap":
-        return bcm_url(kind, id, region, player_id, follow, view)
+        return bcm_url(kind, id, region, player_id, follow, view, mob=mob)
     parts = []
     if view:
         z, n, e = view
@@ -67,6 +69,8 @@ def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE):
     if kind and id is not None and not (isinstance(id, (tuple, list)) and not id):
         value = ",".join(str(i) for i in id) if isinstance(id, (tuple, list)) else id
         parts.append(f"{kind}={value}")
+    if mob:
+        parts.append("mob=" + ",".join(str(int(x)) for x in mob))
     parts.append(f"r={region}")
     if follow and player_id:
         parts += [f"pid={quote(str(player_id), safe='')}", "follow=1"]

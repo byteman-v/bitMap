@@ -11,7 +11,7 @@ from minimap_lib import bridge, calcstore, webguard
 from minimap_lib.bridge import bad_input
 
 MAX_LOG = 500
-MAX_PARAMS = 2
+MAX_PARAMS = 3
 MAX_REFUSED_LOG = 50
 MAX_REFUSED_REPLIES = 500
 NAV_LOG_MAX = 20
@@ -68,8 +68,26 @@ def make_bridge(api):
         def take_request(self):
             return api.take_request()
 
+        def info_card(self, kind, id):
+            item = bridge.explicit_item(kind, id)
+            return api.info_card(*item) if item is not None and item[0] is not None else bad_input()
+
+        def info_price(self, kind, id, fresh=False):
+            item = bridge.explicit_item(kind, id)
+            if item is None or item[0] is None or (fresh is not True and fresh is not False):
+                return bad_input()
+            return api.info_price(*item, fresh=fresh)
+
+        def info_search(self, query, tier=None):
+            if tier is not None and not (type(tier) is int and 1 <= tier <= 10):
+                return bad_input()
+            return api.info_search(bridge.text(query, bridge.MAX_QUERY), tier)
+
         def close(self):
             return api.close()
+
+        def hide(self):
+            return api.hide()
 
         def window_size(self):
             return api.window_size()
