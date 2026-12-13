@@ -46,12 +46,28 @@ class MapApi:
             dst.extend(i for i in more if i not in dst)
         return res, mob
 
+    # "Search everywhere" (docs/superpowers/specs/2026-12-12-minimap-search-everywhere-design.md): while at least one
+    # ticked position has it on, the map shows all regions for everything ticked - the sites have one region set
+    # for the whole selection. Following and a manual region change do not switch it off.
+    def _everywhere_on(self):
+        return bool(self._everywhere & set(self._items()))
+
     def _url(self):
         s = self.settings
         v = (s.view_z, s.view_n, s.view_e) if s.view_z else None
         res, mob = self._ids()
         kind, ids = ("res", res) if res else ("mob", mob) if mob else (None, None)
-        return mapurl.map_url(kind, ids, s.region, s.player_id, s.follow, view=v, site=s.site, mob=mob if res else None)
+        return mapurl.map_url(
+            kind,
+            ids,
+            s.region,
+            s.player_id,
+            s.follow,
+            view=v,
+            site=s.site,
+            mob=mob if res else None,
+            everywhere=self._everywhere_on(),
+        )
 
     def _track(self):
         res, mob = self._ids()
@@ -75,7 +91,13 @@ class MapApi:
         for kind, id_ in self._items():
             label = self._label_of(kind, id_)
             if label or kind != "grp":
-                out.append({"kind": kind, "id": id_, "label": label or f"#{id_}"})
+                c = {"kind": kind, "id": id_, "label": label or f"#{id_}"}
+                if kind == "grp":
+                    g = self._group()
+                    c["ids"] = list(g.ids) if g and g.ids else []
+                if (kind, id_) in self._everywhere:
+                    c["everywhere"] = True
+                out.append(c)
         return out
 
     def _label(self):
@@ -83,6 +105,7 @@ class MapApi:
         return self._label_of(*items[0]) if len(items) == 1 else ""
 
     def _set_items(self, items):
+        self._everywhere &= set(items)
         s = self.settings
         s.selection = cfg.selection_text(items)
         s.last_kind, s.last_id = items[-1] if items else ("", 0)
@@ -140,6 +163,7 @@ class MapApi:
     def select(self, kind, id):
         self._refresh_ref()
         with self._sel_lock:
+            self._everywhere.clear()
             return self._set_items([] if kind is None else [(kind, int(id))])
 
     def pick(self, kind, id):
@@ -155,6 +179,19 @@ class MapApi:
                 return {"error": i18n.t("No more than {n} at once — untick something first", n=cfg.SELECTION_MAX)}
             items.append(key)
             return self._set_items(items)
+
+    # "Search everywhere" / "Here only" for one ticked position (the bridge checks kind, id and on). Answers like
+    # pick(); a position that is not ticked is left alone. Kept in memory only: settings are not written.
+    def set_everywhere(self, kind, id, on):
+        self._refresh_ref()
+        with self._sel_lock:
+            key = (kind, int(id))
+            if key in self._items():
+                if on:
+                    self._everywhere.add(key)
+                else:
+                    self._everywhere.discard(key)
+            return {"url": self._url(), "track": self._track(), "chosen": self._chosen()}
 
     def set_query(self, text):
         self.settings.search_query = str(text)[: cfg.QUERY_LEN]

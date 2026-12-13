@@ -21,6 +21,9 @@ SEL = {
     "layersGroup": MAP + " div:has(> " + LAYERS_BUTTON + ")",
     "status": MAP + ' [role="status"]',
     "pill": MAP + " > div.absolute.top-3.left-3 div:has(> div.flex-col)",
+    # inside the pill: the loading icon and the block with "<name> — N nodes" and the status line (overlay.js reads them)
+    "pillSpin": ".animate-spin",
+    "pillBody": "div.flex-col",
     "placeCard": MAP + ' [role="dialog"][aria-label="Selected place"]',
     "placeClose": MAP + ' [role="dialog"][aria-label="Selected place"] > :first-child > button',
     "tip": MAP + ' div:has(> button:is([aria-label="Dismiss tip"], [title="Dismiss tip"]))',

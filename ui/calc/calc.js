@@ -14,6 +14,11 @@
   const POLL_MS = 120;
   const LANG_WAIT_MS = 2000;
   const ME_MS = 60000;
+  // STOCK_MS: asking the app for the own storages while the Calculator tab is open (the app reads the mirror at
+  // most once per 3 minutes by itself). STOCK_BUSY_MS / STOCK_BUSY_MAX: re-asking while that read is running.
+  const STOCK_MS = 30000;
+  const STOCK_BUSY_MS = 2000,
+    STOCK_BUSY_MAX = 10;
   const GRIP_MS = 50;
   const NOTE_MS = 8000;
   const cssVar = (name) => {
@@ -114,8 +119,16 @@
     unsaved = false,
     saving = null,
     stateOk = false;
-  const stateText = () =>
-    JSON.stringify(Object.assign({ work: st.work, saved: st.saved, tab: wtab }, infoOn ? info.state() : infoKept));
+  const stateText = () => {
+    const notes = $('notesText').value.slice(0, NOTES_MAX);
+    return JSON.stringify(
+      Object.assign(
+        { work: st.work, saved: st.saved, tab: wtab },
+        infoOn ? info.state() : infoKept,
+        notes ? { notes } : {},
+      ),
+    );
+  };
   function save() {
     unsaved = true;
     clearTimeout(saveTimer);
@@ -227,29 +240,72 @@
     showAsk();
   };
 
-  // Window tabs: "Calculator" (#body) and "Info" (#info, drawn by info.js - window.calcInfo). Switching hides one
-  // area and shows the other; the calculation stays in the DOM untouched. The open tab and what Info showed
-  // last are saved with the calculations.
+  // Window tabs: "Calculator" (#body), "Info" (#info, drawn by info.js - window.calcInfo) and "Notes" (#notes).
+  // Switching hides two areas and shows the third; the calculation stays in the DOM untouched. The open tab,
+  // what Info showed last and the notes text are saved with the calculations.
   const info = window.calcInfo || null;
   let wtab = 0,
     infoOn = false,
     infoKept = {};
   function markWTab() {
-    $('wtab0').classList.toggle('on', wtab === 0);
-    $('wtab1').classList.toggle('on', wtab === 1);
-    $('body').hidden = wtab === 1;
+    [0, 1, 2].forEach((i) => $('wtab' + i).classList.toggle('on', wtab === i));
+    $('body').hidden = wtab !== 0;
     $('info').hidden = wtab !== 1;
+    $('notes').hidden = wtab !== 2;
   }
   function setWTab(i, o = {}) {
     const was = wtab;
     wtab = i;
     markWTab();
+    showTitle();
     if (i === 1 && infoOn && o.show !== false) info.show();
+    if (i === 2 && was !== 2 && o.save !== false) notesFocus();
+    // Before the first player snapshot the start-up asks (init), as in raised(): the app learns the player's
+    // region from that snapshot (user's decision 12.12).
+    if (i === 0 && was !== 0 && meKnown) loadStock(false);
     if (was !== i && o.save !== false) save();
+    if (was === 2 && i !== 2 && unsaved) Promise.resolve(flush()).catch(fail);
   }
   $('wtab0').onclick = () => setWTab(0);
   $('wtab1').onclick = () => setWTab(1);
+  $('wtab2').onclick = () => setWTab(2);
   markWTab();
+
+  // Notes tab: one plain-text sheet for the whole window, not tied to any calculation (it is not part of st,
+  // so "Not saved" and the replace question do not depend on it). Up to NOTES_MAX characters - the same number
+  // as calcstore.NOTES_MAX and the maxlength of the field. Saved by the usual delayed write (save -> flush),
+  // at once when leaving the tab, and on close / pagehide like the calculations.
+  const NOTES_MAX = 3000;
+  function notesLeft() {
+    const left = Math.max(0, NOTES_MAX - $('notesText').value.length),
+      box = $('notesLeft');
+    box.textContent = TX('left {n} of {max}', { n: fmt(left), max: fmt(NOTES_MAX) });
+    box.classList.toggle('w', left === 0);
+  }
+  function notesFocus() {
+    const t = $('notesText');
+    if (t.disabled) return;
+    t.focus();
+    if (typeof t.setSelectionRange === 'function') {
+      const n = t.value.length;
+      t.setSelectionRange(n, n);
+    }
+  }
+  $('notesText').oninput = () => {
+    notesLeft();
+    save();
+  };
+  $('notesText').disabled = true;
+  notesLeft();
+  function startNotes(s) {
+    const t = $('notesText'),
+      box = $('notesNote');
+    if (s && typeof s.notes === 'string') t.value = s.notes;
+    t.disabled = !s;
+    box.hidden = !!s;
+    box.textContent = s ? '' : noState();
+    notesLeft();
+  }
   function startInfo(s) {
     s = s || {};
     infoKept = { info: s.info || null, info_q: s.info_q || '', info_tier: s.info_tier || 0 };
@@ -262,6 +318,7 @@
           el,
           note,
           changed: save,
+          me: () => meLast,
           calc: (kind, id, qty) => {
             setWTab(0);
             applyRequest({ kind, id, qty });
@@ -271,7 +328,7 @@
       );
       infoOn = true;
     }
-    if (s.tab === 1) setWTab(1, { save: false });
+    if (s.tab === 1 || s.tab === 2) setWTab(s.tab, { save: false });
   }
   function applyInfo(r) {
     const item = Number.isInteger(r.kind) && Number.isInteger(r.id);
@@ -341,6 +398,7 @@
   }
   const repeatsOf = (c) => memo.same || (memo.same = K.repeats(c, memo.R.nodes));
   const blocksOf = () => memo.blocks || (memo.blocks = core.blocks(memo.R.craft.filter((x) => !x.r.side)));
+  const needOf = () => memo.need || (memo.need = core.needAll(memo.R.nodes));
   function coreMe(m) {
     K.setMe(m);
     memo = null;
@@ -462,12 +520,14 @@
     }
     nm.title = tip;
     if (sameBtn) row.append(sameBtn);
-    row.append(el('span', 'qty', fmt(nd.n)));
     if (same) {
       const qs = el('span', 'qs', '(' + fmt(same.n) + ')');
       qs.title = TX('total across the whole tree: {total} in {n} places', { total: fmt(same.n), n: same.paths.length });
       row.append(qs);
     }
+    row.append(el('span', 'qty', fmt(nd.n)));
+    const sk = stockMark(k, needOf()[k] || 0);
+    if (sk) row.append(sk);
     if (open) {
       const kids = el('div', 'kids'),
         dc = DEPTH[depth % DEPTH.length];
@@ -501,6 +561,34 @@
       changed();
     };
     return { pl, own, marked };
+  }
+  // Stock icon of a row: always drawn once the stock is known (grey when the item is not in storage); null while nothing is known.
+  function stockMark(k, need) {
+    if (!stock) return null;
+    const list = Array.isArray(stock.items[k]) ? stock.items[k] : [],
+      have = core.stockHave(list),
+      lv = core.stockLevel(have, need);
+    const m = icon(el('span', 'stk ' + lv), 'stock', '▣');
+    const lines = [TX('In storage: {have} of {need}', { have: fmt(have), need: fmt(need) })];
+    for (const x of list)
+      if (Array.isArray(x) && typeof x[0] === 'string' && x[1] > 0) lines.push(x[0] + ' — ' + fmt(x[1]));
+    if (stock.from === 'bitjita')
+      lines.push(TX('without house cupboards and transport: no connection to the game mirror'));
+    // The age line is worked out when the tooltip is about to show (mouse over the icon), not only when the row is
+    // drawn: while the app keeps answering with the same data the rows are not redrawn, and the age would freeze.
+    const at = stock.at;
+    const tip = () => {
+      const age = stockAge(at);
+      m.title = (age ? lines.concat(age) : lines).join('\n');
+    };
+    tip();
+    m.onmouseenter = tip;
+    return m;
+  }
+  function stockAge(at) {
+    if (!(typeof at === 'number' && at > 0)) return '';
+    const min = Math.floor(Math.max(0, Date.now() / 1000 - at) / 60);
+    return min < 1 ? TX('Updated just now') : TX('Updated {n} min ago', { n: fmt(min) });
   }
   function sameButton(c, R, k, same) {
     const pa = icon(el('span', 'pa' + (same.all ? ' on' : '')), 'checks', '✓✓✓'),
@@ -585,6 +673,7 @@
     row.append(nm);
     if (o.need) row.append(el('span', 'tw', det ? '▾' : '▸'));
     row.append(el('span', 'qty', fmt(n)));
+    if (o.stock) row.append(o.stock);
     if (!o.need) {
       row.onclick = toggle;
       return [row];
@@ -610,8 +699,10 @@
     return [row, box];
   }
 
+  // Window header: on the Calculator tab - the name of the calculation, on Info and Notes - the tab name.
   function showTitle() {
-    $('title').textContent = st.work ? st.work.name : TX('Calculator');
+    $('title').textContent =
+      wtab === 1 ? TX('Info') : wtab === 2 ? TX('Notes') : st.work ? st.work.name : TX('Calculator');
   }
   function emptyText(c) {
     if (dataError) return dataError;
@@ -746,6 +837,7 @@
           warn: bypNote(k),
           text: join(K.gatherNote(k, me)),
           tip: join(K.gatherTip(k, me)),
+          stock: stockMark(k, R.raw[k]),
           bad: K.gatherLack(k, me).join('; '),
           head: TX('used for:'),
           need: used[k] || null,
@@ -793,6 +885,7 @@
     const needs = (x) => x.r.in.map(([a, k]) => [a, x.times * k]);
     const which = (x) => (many.has(x.k) ? [TX('recipe {n}/{m}', { n: x.ri + 1, m: K.recipes(x.k).length })] : []);
     const pass = (title, x) => !q || title.toLowerCase().includes(q) || K.hit(x.k, q);
+    const sum = core.rowsNeed(R.craft);
     let num = 0,
       drawn = 0;
     for (const bl of blocksOf()) {
@@ -810,6 +903,7 @@
             bad: core.lack(x.r, me).join('; '),
             text: txt,
             need: needs(x),
+            stock: stockMark(x.k, sum[x.k]),
           }),
         );
       }
@@ -824,7 +918,13 @@
       for (const x of rows) {
         const txt = sideText(x, which);
         box.append(
-          ...totRow(c, x.k, x.n, { id: core.rowId(x), text: txt, wrap: true, need: x.times ? needs(x) : null }),
+          ...totRow(c, x.k, x.n, {
+            id: core.rowId(x),
+            text: txt,
+            wrap: true,
+            need: x.times ? needs(x) : null,
+            stock: stockMark(x.k, sum[x.k]),
+          }),
         );
       }
       box0.append(box);
@@ -867,7 +967,7 @@
   const tied = (c) => !!st.work && st.work.id === c.id;
   function savedRow(c) {
     const row = el('div', 'row' + (tied(c) ? ' cur' : ''));
-    const ren = el('button', 'rc', '✎'),
+    const ren = icon(el('button', 'rc'), 'edit', '✎'),
       get = el('button', 'rc', TX('Load')),
       del = el('button', 'rc', TX('Delete'));
     ren.title = TX('Rename');
@@ -1082,6 +1182,15 @@
       newWork(key, core.clampQty(r.qty));
     });
   }
+  // A request of the minimap shows the window (it may have been hidden): the Calculator tab, and the storages are
+  // asked at once (while a busy re-ask is waiting, that re-ask asks instead) - the same call as the STOCK_MS timer
+  // makes, the app keeps its own limits. setWTab asks by itself
+  // when the tab changes; before the first player snapshot the start-up asks (init).
+  function raised() {
+    const was = wtab;
+    setWTab(0);
+    if (was === 0 && meKnown) loadStock(false);
+  }
   let polling = false;
   async function poll() {
     if (polling) return;
@@ -1103,10 +1212,12 @@
         if (r && r.close) await closeNow();
         else if (r && r.data) await loadData();
         else if (r && r.info === true) applyInfo(r);
-        else if (r && Number.isInteger(r.kind) && Number.isInteger(r.id)) {
-          setWTab(0);
+        else if (r && r.tree === true) {
+          if (info && info.refreshTree) await info.refreshTree();
+        } else if (r && Number.isInteger(r.kind) && Number.isInteger(r.id)) {
+          raised();
           applyRequest(r);
-        } else if (r && r.show === true) setWTab(0);
+        } else if (r && r.show === true) raised();
       } catch (e) {
         fail(e);
       } finally {
@@ -1207,7 +1318,63 @@
       $('meBtn').disabled = false;
     }
   }
-  $('meBtn').onclick = () => loadMe(true);
+  $('meBtn').onclick = () =>
+    Promise.resolve(loadMe(true)).then(
+      () => loadStock(true),
+      () => loadStock(true),
+    );
+
+  // The own-storage answer of the app, or null. Re-asked while the app's read is running (busy).
+  // One re-ask chain at a time: while its timer waits (stockWait), other calls do not reach the app - the chain
+  // asks soon; the refresh button does, but its busy answer neither counts nor starts a second timer.
+  let stock = null,
+    stockBusy = false,
+    stockAgain = 0,
+    stockWait = false;
+  async function loadStock(refresh) {
+    if (stockBusy) return;
+    if (stockWait && refresh !== true) return;
+    let call = null;
+    try {
+      call = api().stock;
+    } catch (e) {}
+    if (typeof call !== 'function') return;
+    stockBusy = true;
+    let busy = false;
+    try {
+      let r = null;
+      try {
+        r = await api().stock(refresh === true);
+      } catch (e) {}
+      const next =
+        r && typeof r === 'object' && r.items && typeof r.items === 'object' && !Array.isArray(r.items)
+          ? { items: r.items, at: r.at, from: r.from }
+          : null;
+      busy = !!(r && r.busy === true);
+      const same = JSON.stringify(next) === JSON.stringify(stock);
+      stock = next;
+      if (!same)
+        try {
+          render();
+        } catch (e) {
+          fail(e);
+        }
+    } finally {
+      stockBusy = false;
+    }
+    if (!busy) {
+      stockAgain = 0;
+      return;
+    }
+    if (stockWait) return;
+    stockAgain++;
+    if (stockAgain > STOCK_BUSY_MAX) return;
+    stockWait = true;
+    setTimeout(() => {
+      stockWait = false;
+      loadStock(false);
+    }, STOCK_BUSY_MS);
+  }
 
   let closing = false;
   async function closeNow() {
@@ -1262,11 +1429,18 @@
     ['h', TX('HEADER AND BUTTONS')],
     ['✓ 15:14', '', TX('Skill levels and the tool belt have been read (time of the belt data); hover for details')],
     ['⚠', 'w', TX('The level and tool check is missing or incomplete; hover for the reason')],
-    ['⟳', '', TX('Refresh levels and tools')],
+    ['⟳', '', TX('Refresh levels, tools and storage')],
     [
       TX('Save'),
       '',
-      TX('Put the calculation into the list (up to {n}); “List” — load, rename ✎, delete', { n: core.KEEP }),
+      TX('Put the calculation into the list (up to {n}); “List” — load, rename, delete', { n: core.KEEP }),
+    ],
+    [
+      TX('Notes'),
+      '',
+      TX('“Notes” tab: one sheet of plain text on this computer, up to {n} characters; saved by itself', {
+        n: fmt(NOTES_MAX),
+      }),
     ],
     ['h', TX('“SELECT” TAB — THE TREE')],
     ['▸ ▾', '', TX('Expand or collapse a branch — view only, does not affect the calculation')],
@@ -1278,7 +1452,14 @@
       ),
     ],
     [['checks'], '', TX('The item occurs in the tree several times: mark (or unmark) it in all places at once')],
-    ['10 (50)', '', TX('Needed in this place (total across the whole tree)')],
+    ['(50) 10', '', TX('Needed in this place (total across the whole tree)')],
+    [
+      ['stock'],
+      'g',
+      TX(
+        'Your storage in “My region” (minimap menu ⚙; backpack, settlement stash, personal cache, transport, house): green — enough (in the tree — for the whole calculation, in “Gather” and “Craft” — for the item’s rows), yellow — at least half, white — less, grey — none; hover to see where. A hint only: the calculation does not change',
+      ),
+    ],
     [
       ['recipe'],
       '',
@@ -1381,6 +1562,7 @@
       st = { work: s.work || null, saved: s.saved };
       stateOk = true;
     } else note(noState());
+    startNotes(ok ? s : null);
     startInfo(ok ? s : null);
   }
   async function reportReady() {
@@ -1430,7 +1612,7 @@
     } catch (e) {
       asked = null;
     }
-    loadMe(false);
+    const meFirst = loadMe(false);
     await loadState();
     render();
     await poll();
@@ -1442,6 +1624,13 @@
     setInterval(poll, POLL_MS);
     window.mmCalcPoll = poll;
     setInterval(() => loadMe(false), ME_MS);
+    Promise.resolve(meFirst).then(
+      () => loadStock(false),
+      () => loadStock(false),
+    );
+    setInterval(() => {
+      if (wtab === 0) loadStock(false);
+    }, STOCK_MS);
     await reportReady();
   }
   if (window.pywebview && window.pywebview.api && window.pywebview.api.state) init();

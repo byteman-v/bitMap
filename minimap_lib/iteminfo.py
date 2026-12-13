@@ -75,9 +75,6 @@ class ItemInfo:
             rid = rar[0] if isinstance(rar, list) and rar else None
             if rid in RARITY:
                 parts.append(tr(RARITY[rid]))
-            vol = base.get("volume")
-            if isinstance(vol, (int, float)) and vol > 0:
-                parts.append(i18n.t("volume {v}", v=num(vol)))
             if parts:
                 facts.append(" · ".join(parts))
             d = base.get("description")

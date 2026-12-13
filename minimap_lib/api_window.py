@@ -4,6 +4,7 @@ import dataclasses
 import time
 
 from minimap_lib import calclaunch, consts, i18n, names, settings as cfg
+from minimap_lib.bridge import bad_input
 from minimap_lib.consts import ALPHA_STEPS, GAME_EXE
 
 
@@ -264,6 +265,17 @@ class WindowApi:
                 self._show_window()
         self._persist()
         return self.settings.auto_hide
+
+    # Settings menu: which groups are collapsed. Unknown names and repeats are dropped (settings.menu_groups);
+    # the file is written only when the list changes. Returns the saved list (a copy).
+    def set_menu_closed(self, names):
+        if not isinstance(names, list):
+            return bad_input()
+        closed = cfg.menu_groups(names)
+        if closed != self.settings.menu_closed:
+            self.settings.menu_closed = closed
+            self._persist()
+        return list(self.settings.menu_closed)
 
     def sync_visibility(self):
         with self._vis_lock:

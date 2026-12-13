@@ -5,14 +5,43 @@
 import threading
 import time
 
-from minimap_lib import catalog, i18n, iteminfo, itemsearch, players, price, settings as cfg, uses as uses_mod
+from minimap_lib import (
+    catalog,
+    i18n,
+    icons as icons_mod,
+    iteminfo,
+    itemsearch,
+    players,
+    price,
+    settings as cfg,
+    uses as uses_mod,
+)
 
+PREFS_GAP = 5.0
 FRESH_MIN_GAP = 2.0
+
+
+# Kind of the thing as a number, the way uses.UsesIndex counts it: 0 - item, 1 - cargo, uses.PLACE - a gathering
+# place (only icons ask for it: the bridge lets "resource" through to info_icon alone).
+def _vid(kind):
+    return 0 if kind == "item" else uses_mod.PLACE if kind == "resource" else 1
 
 
 class InfoApi:
     def __init__(
-        self, ref_dir, settings_file, fetch=None, note_once=None, refresh=None, uses=None, clock=time.monotonic
+        self,
+        ref_dir,
+        settings_file,
+        fetch=None,
+        note_once=None,
+        refresh=None,
+        uses=None,
+        clock=time.monotonic,
+        icon_dir=None,
+        icon_fetch=None,
+        icon_sleep=time.sleep,
+        prefs=None,
+        orders=None,
     ):
         self._ref, self._settings_file = ref_dir, settings_file
         self._fetch = fetch or players.fetch_json
@@ -30,6 +59,21 @@ class InfoApi:
         self._price_lock = threading.Lock()
         self._price_net_lock = threading.Lock()
         self._fresh_at = None
+        self._prefs_fn, self._orders = prefs, orders
+        self._prefs = ("orders", True)
+        self._prefs_at = None
+        self._served = None
+        self._icons = (
+            None
+            if icon_dir is None
+            else icons_mod.IconStore(
+                icon_dir,
+                lambda kind, id_: self._uses.icon_name(kind, id_),
+                fetch=icon_fetch,
+                sleep=icon_sleep,
+                log=self.note_once,
+            )
+        )
 
     # Reference files changed on disk (the daily update): drop what was built from the old ones, cached
     # price cards included (they carry names and recipes). Never raises.
@@ -71,13 +115,14 @@ class InfoApi:
         self._refresh_ref()
         self._uses.name(0, 0)
         self._uses.sources(0, 0)
+        self._uses.icon_name(0, 0)
         self._info.info(0, 0)
         self._ru_names()
         self._item_index()
 
     def card(self, kind, id_):
         self._refresh_ref()
-        vid = 0 if kind == "item" else 1
+        vid = _vid(kind)
         try:
             en = self._uses.name(vid, id_)
         except Exception as e:
@@ -98,6 +143,8 @@ class InfoApi:
         except Exception as e:
             self.note_once(f"stats of {kind}={id_}: {type(e).__name__}: {e}")
             info = {"facts": [], "desc": None}
+        needs, uses, center = self._tiles(kind, id_, vid, needs, uses)
+        order, mine_first, uses = self._order_uses(uses)
         label = i18n.t("item {id}", id=id_) if kind == "item" else i18n.t("cargo {id}", id=id_)
         return {
             "kind": kind,
@@ -110,7 +157,98 @@ class InfoApi:
             "needs_more": needs_more,
             "extract": extract,
             "info": info,
+            "tile": center,
+            "uses_order": order,
+            "mine_first": mine_first,
         }
+
+    # Recipe tree order (0.3.0): the settings are re-read from the minimap's settings file at most every PREFS_GAP
+    # seconds. "orders" needs market orders: asked in the background (MarketOrders.refresh, at most hourly); none
+    # yet - the card goes out ordered by level, and when they come the page is told to redraw (tree_news).
+    def tree_prefs(self):
+        now = self._clock()
+        if self._prefs_fn is not None and (self._prefs_at is None or now - self._prefs_at >= PREFS_GAP):
+            self._prefs_at = now
+            try:
+                order, mine = self._prefs_fn()
+                self._prefs = (order if order in cfg.USES_ORDERS else "orders", mine is not False)
+            except Exception as e:
+                self.note_once(f"recipe tree settings not read: {type(e).__name__}")
+        return self._prefs
+
+    def _orders_now(self):
+        if self._orders is None:
+            return None
+        self._orders.refresh()
+        return self._orders.get()
+
+    def _order_uses(self, uses):
+        order, mine = self.tree_prefs()
+        got = self._orders_now() if order == "orders" else None
+        self._served = (order, mine, got[0] if got else None)
+        if order == "orders" and got is None:
+            if self._orders is not None:
+                self.note_once("recipe tree: no market orders yet — ordered by skill level")
+            return "level", mine, uses
+        if got is None:
+            return order, mine, uses
+        table = got[1]
+
+        def mark(u):
+            sb = table.get(f"{u.get('out_kind')}:{u.get('out_id')}")
+            return dict(u, out_sell=sb[0], out_buy=sb[1]) if sb else u
+
+        return order, mine, [mark(u) for u in uses]
+
+    def tree_news(self):
+        if self._served is None:
+            return False
+        order, mine = self.tree_prefs()
+        got = self._orders.get() if self._orders is not None and order == "orders" else None
+        now = (order, mine, got[0] if got else None)
+        if now == self._served:
+            return False
+        self._served = now
+        return True
+
+    # Recipe tree tiles (0.3.0): every input of "how to get", every input and the output of "used to make" and the
+    # item itself get tier, rarity, "has an icon" and "something to unfold" (UsesIndex.tile). Copies only: the
+    # index entries are shared and stay as they are. An index without tile() (or a failing one) gives bare tiles.
+    def _tiles(self, kind, id_, vid, needs, uses):
+        tile = getattr(self._uses, "tile", None)
+        memo = {}
+
+        def t(k, i):
+            key = (k, i)
+            if key not in memo:
+                try:
+                    memo[key] = tile(k, i) if tile else {}
+                except Exception as e:
+                    self.note_once(f"tiles of {kind}={id_}: {type(e).__name__}: {e}")
+                    memo[key] = {}
+            return memo[key]
+
+        def ins(lst):
+            return [dict(i, **t(i.get("kind"), i.get("id"))) for i in lst or ()]
+
+        needs = [dict(n, inputs=ins(n.get("inputs"))) for n in needs]
+        uses = [
+            dict(
+                u,
+                inputs=ins(u.get("inputs")),
+                **{"out_" + k: v for k, v in t(u.get("out_kind"), u.get("out_id")).items()},
+            )
+            for u in uses
+        ]
+        return needs, uses, t(vid, id_)
+
+    # The answer as icons.IconStore.get gives it: a "data:" string, None (no icon at all) or icons.LATER (the
+    # string "later": no icon for now - the page asks again when a card is opened next time).
+    def icon(self, kind, id_):
+        self._refresh_ref()
+        if self._icons is None:
+            return None
+        return self._icons.get(_vid(kind), id_)
 
     def _item_index(self):
         idx = self._item_idx
@@ -159,11 +297,6 @@ class InfoApi:
                 if getattr(e, "code", None) == 429:
                     return {"error": i18n.t("bitjita asks to slow down — try again in a minute")}
                 return {"error": i18n.t("no connection to bitjita")}
-            try:
-                card["uses"], card["uses_more"] = self._uses.uses_with_more(0 if kind == "item" else 1, id_)
-            except Exception as e:
-                self.note_once(f"what is made from {kind}={id_}: {type(e).__name__}: {e}")
-                card["uses"], card["uses_more"] = [], 0
             with self._price_lock:
                 if self._price_cache is cache:
                     cache.put(kind, id_, card)

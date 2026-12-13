@@ -12,7 +12,9 @@ from pathlib import Path
 from minimap_lib import catalog
 
 RARITY = {1: "Common", 2: "Uncommon", 3: "Rare", 4: "Epic", 5: "Legendary", 6: "Mythic"}
-SHOWN = 200
+# Safety cap on rows sent to the page. The recipe tree (0.3.0) gets full lists and hides the rest behind its own
+# "more" row; the largest list in the reference on 12.12 is 461 uses (container outcomes included).
+SHOWN = 1000
 
 
 @contextlib.contextmanager
@@ -53,6 +55,20 @@ rows, names, stack = _rows, _names, _stack
 gc_paused = _gc_paused
 
 UNFOLD_DEPTH = 3
+
+# Kind of a gathering place (a row of resource_desc) for icons: 0 - item, 1 - cargo, 2 - place. Its ids overlap
+# with item and cargo ids, so it is a kind of its own.
+PLACE = 2
+# The one rule "a gathering place has a picture" for the whole module: its icon_asset_name is a string under
+# GeneratedIcons/. Measured on 13.12 (knowledge/tools-and-data.md): 803 names under GeneratedIcons/ (served by the
+# same rule as item icons), 91 under Resources/, 30 empty; the checked Resources/SchoolOfMuckfin was found neither
+# in the studio repository nor on bitjita, so Resources/ names are not asked at all (three wasted requests each).
+# How to notice the fact is stale: files named Resources/... appear in the studio repository or on bitjita.
+PICTURE_PREFIX = "GeneratedIcons/"
+
+
+def place_picture(name):
+    return name if isinstance(name, str) and name.startswith(PICTURE_PREFIX) else None
 
 
 def item_info(ref):
@@ -163,6 +179,61 @@ class UsesIndex:
         self._lock = threading.RLock()
         self._index = None
         self._tables = None
+        self._meta = None
+
+    # Tile of the recipe tree: tier (None when the reference has none), rarity (0 - none), whether an icon name
+    # exists, whether there is something to unfold to the left (recipes or gathering: "src") or to the right (it
+    # is consumed somewhere: "use").
+    def tile(self, kind, id_):
+        tier, rarity, icon = self._meta_table().get((kind, id_), (None, 0, None))
+        index, needs, extract = self._get()
+        key = (kind, id_)
+        return {
+            "tier": tier,
+            "rarity": rarity,
+            "icon": icon is not None,
+            "src": bool(needs.get(key) or extract.get(key)),
+            "use": bool(index.get(key)),
+        }
+
+    def icon_name(self, kind, id_):
+        # A place id must be a real int: True would find place 1, a list cannot be a key.
+        if kind == PLACE and type(id_) is not int:
+            return None
+        return self._meta_table().get((kind, id_), (None, 0, None))[2]
+
+    def _meta_table(self):
+        with self._lock:
+            if self._meta is not None:
+                return self._meta
+            meta = {}
+            for kind, file in ((0, "item_desc.json"), (1, "cargo_desc.json"), (PLACE, "resource_desc.json")):
+                path = self._ref / file
+                try:
+                    rows = _rows(path) if path.exists() else []
+                except (OSError, ValueError, AttributeError, TypeError):
+                    rows = []
+                for r in rows:
+                    # A gathering place: only a whole id and only the picture name (place_picture); tier and rarity
+                    # are not shown on its tile.
+                    if kind == PLACE:
+                        if type(r.get("id")) is int:
+                            meta[(PLACE, r["id"])] = (None, 0, place_picture(r.get("icon_asset_name")))
+                        continue
+                    # a list/object instead of the id - only this row is skipped
+                    if isinstance(r.get("id"), (list, dict)):
+                        continue
+                    tier, rar, icon = r.get("tier"), r.get("rarity"), r.get("icon_asset_name")
+                    rar = rar[0] if isinstance(rar, list) and rar else 0
+                    meta[(kind, r.get("id"))] = (
+                        tier if type(tier) is int and tier > 0 else None,
+                        rar if type(rar) is int else 0,
+                        icon if isinstance(icon, str) and icon.strip() else None,
+                    )
+                if kind == 1 and not meta:
+                    return meta
+            self._meta = meta
+            return meta
 
     def name(self, kind, id_):
         try:
@@ -234,6 +305,7 @@ class UsesIndex:
             out_name = (items if out[0] == 0 else cargo).get(out[1])
             if out_name is None:
                 continue
+            rid = r.get("id") if type(r.get("id")) is int else None
             level = r.get("level_requirements")
             skill_id, lvl = None, None
             if isinstance(level, list) and level and isinstance(level[0], list) and len(level[0]) >= 2:
@@ -260,9 +332,9 @@ class UsesIndex:
                 (out[0], out[1], tr(out_name), out[2], None)
             ]
             for ok, oi, oname, oqty, chance in outcomes:
-                entry = dict(base, out=oname, out_qty=oqty, need_qty=0, chance=chance)
+                entry = dict(base, out=oname, out_qty=oqty, need_qty=0, chance=chance, recipe=rid)
                 for key, qty in seen.items():
-                    index.setdefault(key, []).append(dict(entry, need_qty=qty, out_kind=ok, out_id=oi))
+                    index.setdefault(key, []).append(dict(entry, need_qty=qty, out_kind=ok, out_id=oi, inputs=inputs))
                 needs.setdefault((ok, oi), []).append(
                     {
                         "out": oname,
@@ -273,6 +345,7 @@ class UsesIndex:
                         "tier": base["tier"],
                         "inputs": inputs,
                         "chance": chance,
+                        "recipe": rid,
                     }
                 )
             if len(outcomes) > 1 or outcomes[0][:2] != (out[0], out[1]):
@@ -286,6 +359,7 @@ class UsesIndex:
                         "tier": base["tier"],
                         "inputs": inputs,
                         "chance": None,
+                        "recipe": rid,
                     }
                 )
         for lst in list(index.values()) + list(needs.values()):
@@ -334,12 +408,17 @@ class UsesIndex:
         items, cargo, lists, item_info = items or {}, cargo or {}, lists or {}, item_info or {}
         if not (ref / "extraction_recipe_desc.json").exists() or not (ref / "resource_desc.json").exists():
             return {}
-        resources = _names(ref / "resource_desc.json")
+        res_rows = _rows(ref / "resource_desc.json")
+        resources = names_of(res_rows)
+        # Places with a picture (place_picture) - the "icon" flag of a gathering record; res_id is the place's own id.
+        pictured = {r["id"] for r in res_rows if type(r.get("id")) is int and place_picture(r.get("icon_asset_name"))}
         found = {}
         for r in _rows(ref / "extraction_recipe_desc.json"):
             res = resources.get(r.get("resource_id"))
             if res is None:
                 continue
+            rid = r.get("resource_id")
+            rid = rid if type(rid) is int and rid > 0 else None
             level = r.get("level_requirements")
             skill_id, lvl = None, None
             if isinstance(level, list) and level and isinstance(level[0], list) and len(level[0]) >= 2:
@@ -357,6 +436,8 @@ class UsesIndex:
                     "skill": tr(skill) if skill else None,
                     "level": lvl if isinstance(lvl, int) else None,
                     "chance": chance,
+                    "res_id": rid,
+                    "icon": rid in pictured,
                 }
                 lst = found.setdefault((st[0], st[1]), [])
                 if e not in lst:

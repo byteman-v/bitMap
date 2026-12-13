@@ -31,6 +31,11 @@
   let last = null;
   const kindName = (k) => (k === 1 || k === 'cargo' ? 'cargo' : 'item');
   const canLink = (k, id) => (k === 0 || k === 1 || k === 'item' || k === 'cargo') && Number.isInteger(id) && id > 0;
+  // A gathering place tile (kind 'resource', recipetree.js): it may get a picture (info_icon), but it is never a link -
+  // canLink stays false for it, so no click, no arrow and no "Calculate".
+  const isPlace = (t) => t.kind === 'resource' && Number.isInteger(t.id) && t.id > 0;
+  // Kind for info_icon: the icon memory key keeps the kind ('0:9' - item 9, 'resource:9' - place 9), so the two never mix.
+  const iconKind = (k) => (k === 'resource' ? k : kindName(Number(k)));
   let told = '';
   const stateJson = () => JSON.stringify(window.calcInfo.state());
   const changed = () => {
@@ -39,140 +44,380 @@
     told = now;
     if (env && env.changed) env.changed();
   };
-  function link(text, kind, id) {
-    const a = el('span', 'mm-lnk', text);
-    a.onclick = () => openCard(kind, id);
-    return a;
-  }
-  const PILLS_SHOWN = 10;
   const sec = (text) => el('div', 'mm-sec', text);
-  function pill(name, note, chance) {
-    const p = el('span', 'mm-pill');
-    p.append(el('span', 'mm-pn1', name));
-    if (note) p.append(el('small', null, note));
-    if (chance) p.append(el('b', null, chance));
-    return p;
+  // Recipe tree (0.3.0, item 3 of the release; replaces the text lists "how to get" and "used to make"). The layout
+  // is computed by ui/calc/recipetree.js (window.calcTree, pure functions); here it becomes absolutely placed
+  // elements in a scrollable box, the lines are one SVG made of numbers only. A click on a tile opens that item's
+  // card (openCard, with "back"/"forward"); the yellow arrow unfolds the next level - the unfolded item's card comes
+  // from info_card, cached for this card only. Unfolded branches are not remembered: a new card starts with one level.
+  const RT = window.calcTree;
+  // The attribution the studio's licence asks for when its assets (the icons) are used - kept in English on purpose.
+  const ICON_CREDIT = 'Based on BitCraft assets by Clockwork Labs';
+  let tree = null;
+  const keyOf = (k, id) => k + ':' + id;
+  // Frame caption: the station first (review of 12.12 - it was the part cut off), then the skill and the output.
+  // What does not fit the frame's width is dropped from the end (the skill first); the tooltip always has it all.
+  // -> [shown text, chance, full text].
+  const CAP_CHAR = 6.25;
+  function treeCaption(f) {
+    const cap = f.cap || {};
+    if (f.kind === 'gather') return [T('Gathered from'), '', T('Gathered from')];
+    const skill = cap.skill ? cap.skill + (cap.level != null ? ' ' + cap.level : '') : T('No skill');
+    const station =
+      cap.station || cap.tier ? (cap.station || '') + (cap.tier ? (cap.station ? ' T' : 'T') + cap.tier : '') : '';
+    const out =
+      cap.out != null && (cap.out !== 1 || (cap.outMax != null && cap.outMax !== cap.out))
+        ? '→ ×' + qtyRange(cap.out, cap.outMax)
+        : '';
+    const cp = cap.chance != null && cap.chance < 1 ? core.fmtChance(cap.chance) : '';
+    const ch = cp ? ' · ' + T('chance {p}', { p: cp }) : '';
+    const join = (a) => a.filter(Boolean).join(' · ');
+    const full = join([station, skill, out]);
+    const room = typeof f.w === 'number' ? (f.w - 26) / CAP_CHAR - ch.length : Infinity;
+    const shown =
+      [full, join([station || skill, out]), station || skill].find((s) => s.length <= room) || station || skill;
+    return [shown, ch, full];
   }
-  function renderGroups(groups, mkPill) {
-    groups.forEach((g) => {
-      const grp = el('div', 'mm-pgrp');
-      grp.style.setProperty('--sk', core.skillColor(g.skill));
-      const gh = el('div', 'mm-pgh');
-      gh.append(el('span', g.skill ? 'mm-sk' : 'mm-sk mm-nosk', g.skill || T('No skill')));
-      if (g.skill && g.level != null) gh.append(el('span', 'mm-lv', String(g.level)));
-      const st = g.station ? g.station + (g.tier ? ' · T' + g.tier : '') : g.tier ? 'T' + g.tier : '';
-      if (st) {
-        const e = el('span', 'mm-st', st);
-        e.title = st;
-        gh.append(e);
-      }
-      grp.append(gh);
-      const pills = el('div', 'mm-pills'),
-        made = [];
-      g.rows.forEach((r, i) => {
-        const p = mkPill(r);
-        if (i >= PILLS_SHOWN) p.hidden = true;
-        made.push(p);
-        pills.append(p);
-      });
-      grp.append(pills);
-      if (g.rows.length > PILLS_SHOWN) {
-        const more = el('div', 'mm-more', T('… {n} more', { n: g.rows.length - PILLS_SHOWN }));
-        more.onclick = () => {
-          made.forEach((p) => {
-            p.hidden = false;
-          });
-          more.remove();
-        };
-        grp.append(more);
-      }
-      box.append(grp);
-    });
-  }
-  function renderNeeds(c) {
-    const needs = c.needs || [],
-      extract = c.extract || [];
-    if (!needs.length && !extract.length) return;
-    box.append(sec(T('HOW TO GET')));
-    renderGroups(
-      core.groupUses(
-        needs.map((n, i) => ({
-          out: String(i),
-          out_qty: 1,
-          need_qty: 1,
-          skill: n.skill,
-          level: n.level,
-          station: n.station,
-          tier: n.tier,
-          ref: i,
-        })),
-      ),
-      (r) => {
-        const n = needs[r.ref],
-          p = el('span', 'mm-pill mm-wrap'),
-          ins = el('span', 'mm-pn1 mm-wrap');
-        let clk = false;
-        (n.inputs || []).forEach((inp, j) => {
-          if (j) ins.append(' · ');
-          const q = ' ×' + fmtN(inp.qty);
-          if (inp.name && canLink(inp.kind, inp.id)) {
-            clk = true;
-            ins.append(link(inp.name, kindName(inp.kind), inp.id), el('small', null, q));
-          } else ins.append(String(inp.name || T('#{id}', { id: inp.id })), el('small', null, q));
-        });
-        p.append(ins);
-        if (clk) p.classList.add('mm-clk');
-        if (n.out_qty != null && n.out_qty !== 1) p.append(el('small', null, '→ ×' + fmtN(n.out_qty)));
-        if (typeof n.chance === 'number' && n.chance < 1) {
-          const ch = core.fmtChance(n.chance);
-          if (ch) p.append(el('b', null, ch));
-        }
-        p.title = p.textContent;
-        return p;
-      },
+  const qtyRange = (a, b) => (b != null && b !== a ? fmtN(a) + '–' + fmtN(b) : fmtN(a));
+  // Breakdown of merged outcomes for a tooltip: one line per outcome, "×5 — chance 25 %".
+  const breakdown = (parts) =>
+    Array.isArray(parts) && parts.length > 1
+      ? parts
+          .map(
+            (p) =>
+              '×' + fmtN(p.qty) + (p.chance != null ? ' — ' + T('chance {p}', { p: core.fmtChance(p.chance) }) : ''),
+          )
+          .join('\n')
+      : '';
+  const shortName = (n) => {
+    const w = String(n || '')
+      .trim()
+      .split(/\s+/);
+    return w[w.length - 1] || '?';
+  };
+  function treeTile(x) {
+    const t = x.tile || {};
+    const d = el(
+      'div',
+      'mm-rtt' +
+        (x.big ? ' mm-rtbig' : '') +
+        ' mm-r' +
+        (Number.isInteger(t.rarity) && t.rarity >= 0 && t.rarity <= 6 ? t.rarity : 0),
     );
-    if (c.needs_more > 0) box.append(el('div', 'mm-pn', T('… {n} more', { n: c.needs_more })));
-    if (extract.length) {
-      box.append(el('div', 'mm-pn', T('Gathered from:')));
-      renderGroups(
-        core.groupUses(
-          extract.map((x, i) => ({
-            out: x.resource || '?',
-            out_qty: 1,
-            need_qty: 1,
-            skill: x.skill,
-            level: x.level,
-            chance: x.chance,
-            ref: i,
-          })),
-        ),
-        (r) => {
-          const x = extract[r.ref] || {};
-          const p = pill(r.out, '', core.fmtChance(x.chance));
-          p.title = p.textContent;
-          return p;
-        },
-      );
+    d.style.left = x.x + 'px';
+    d.style.top = x.y + 'px';
+    const pic = el('div', 'mm-rtp');
+    if (x.more) {
+      pic.append(el('span', 'mm-rtx', '+' + x.more.length));
+      d.title = x.more.map((p) => p.name + (p.chance != null ? ' · ' + core.fmtChance(p.chance) : '')).join('\n');
+      d.append(pic);
+      return d;
     }
+    const name = t.name || (t.id != null ? T('#{id}', { id: t.id }) : '?');
+    const txt = el('span', 'mm-rtx', shortName(name));
+    pic.append(txt);
+    if (t.tier) pic.append(el('span', 'mm-rtr', 'T' + t.tier));
+    if (t.text && t.chance != null) pic.append(el('span', 'mm-rtq mm-rtch', core.fmtChance(t.chance)));
+    else if (t.qty != null && !(x.product && t.qty === 1 && (t.qtyMax == null || t.qtyMax === 1)))
+      pic.append(el('span', 'mm-rtq', qtyRange(t.qty, t.qtyMax)));
+    // Outcomes that add up to 100 % have no chance text: no badge element at all (user's decision 12.12).
+    const pct = x.product && t.chance != null ? core.fmtChance(t.chance) : '';
+    if (pct) pic.append(el('span', 'mm-rtc mm-rtch', pct));
+    const orders = x.product ? (t.sell || 0) + (t.buy || 0) : 0;
+    if (orders > 0) {
+      const o = el('span', 'mm-rto', fmtN(orders));
+      o.title = T('orders on the market: {n}', { n: fmtN(orders) });
+      pic.append(o);
+    }
+    const nm = el('div', 'mm-rtn', name);
+    d.append(pic, nm);
+    d.title =
+      name +
+      (t.tier ? ' · T' + t.tier : '') +
+      (t.text && t.skill ? ' · ' + t.skill + (t.level != null ? ' ' + t.level : '') : '');
+    const parts = x.product ? breakdown(t.parts) : '';
+    if (parts) d.title += '\n' + parts;
+    if (t.link && !x.big) {
+      d.classList.add('mm-clk');
+      pic.onclick = nm.onclick = () => openCard(kindName(t.kind), t.id);
+    }
+    if (t.can) {
+      const a = el(
+        'span',
+        'mm-rta' + (x.side === 'L' ? ' mm-rtal' : ' mm-rtar') + (t.open ? ' on' : ''),
+        x.side === 'L' ? '‹' : '›',
+      );
+      a.title = t.open ? T('Fold') : x.side === 'L' ? T('Show how to get it') : T('Show what it is used for');
+      a.onclick = (e) => {
+        if (e && e.stopPropagation) e.stopPropagation();
+        return toggleTile(t);
+      };
+      d.append(a);
+    }
+    if (t.icon && (canLink(t.kind, t.id) || isPlace(t))) wantIcon(t.kind, t.id, pic, txt);
+    return d;
   }
-  function renderUses(c) {
-    const uses = c.uses || [];
-    const groups = core.groupUses(uses.map((u, i) => Object.assign({}, u, { ref: i })));
-    if (!groups.length) return;
-    box.append(sec(T('USED TO MAKE')));
-    renderGroups(groups, (r) => {
-      const u = uses[r.ref] || {};
-      const parts = r.note ? r.note.split(' · ') : [];
-      const ch = parts.length && /%$/.test(parts[parts.length - 1]) ? parts.pop() : '';
-      const p = pill(r.out, parts.join(' · '), ch);
-      p.title = p.textContent;
-      if (canLink(u.out_kind, u.out_id)) {
-        p.classList.add('mm-clk');
-        p.onclick = () => openCard(kindName(u.out_kind), u.out_id);
-      }
-      return p;
+  function treeMenu(m, item) {
+    const list = el('div', 'mm-rtlist');
+    list.style.left = m.x + 'px';
+    list.style.top = m.y + RT.G.moreH + 'px';
+    const all = el('button', 'mm-rtall', T('Pick all'));
+    all.type = 'button';
+    all.title = T('Show all hidden recipes of this side in the tree');
+    all.onclick = () => {
+      RT.pickAll(tree.st, m.path, m.hidden);
+      tree.menu = null;
+      drawTree();
+    };
+    list.append(all);
+    m.hidden.forEach((h) => {
+      const tx = RT.wayText(h.way, m.side, item, fmtN);
+      const r = el('div', 'mm-rtlr');
+      r.append(el('span', 'mm-rtll', tx.text));
+      // Outcomes that add up to 100 % are not a "chance": no word, as in the frame caption (treeCaption).
+      if (tx.chance != null && tx.chance < 1)
+        r.append(el('span', 'mm-rtlo mm-rtch', T('chance {p}', { p: core.fmtChance(tx.chance) })));
+      r.title = tx.full;
+      r.onclick = () => {
+        RT.pick(tree.st, m.path, h.i);
+        tree.menu = null;
+        drawTree();
+      };
+      list.append(r);
     });
-    if (c.uses_more) box.append(el('div', 'mm-pn', T('… {n} more', { n: c.uses_more })));
+    return list;
+  }
+  function drawTree() {
+    const tr = tree;
+    if (!tr || !RT) return;
+    const me = env.me ? env.me() : null;
+    const t = RT.build(tr.c, tr.st, (k, id) => tr.cards.get(keyOf(k, id)), {
+      levels: me && me.levels ? me.levels : null,
+    });
+    const L = RT.layout(t);
+    const rt = tr.rt;
+    rt.textContent = '';
+    rt.style.width = L.w + 'px';
+    rt.style.height = L.h + 'px';
+    iconWant = new Map();
+    const lines = el('div', 'mm-rtsvg');
+    lines.innerHTML = RT.svg(L.lines, L.w, L.h);
+    rt.append(lines);
+    L.labels.forEach((l) => {
+      const e = el('div', 'mm-rtside' + (l.side === 'L' ? ' mm-rtsl' : ''), l.side === 'L' ? T('FROM') : T('MAKES'));
+      e.style.left = (l.side === 'L' ? l.x - RT.G.moreW : l.x) + 'px';
+      e.style.top = l.y + 'px';
+      e.style.width = RT.G.moreW + 'px';
+      rt.append(e);
+    });
+    L.frames.forEach((f) => {
+      const [text, chance, full] = treeCaption(f),
+        b = el('div', 'mm-rtf'),
+        cap = el('div', 'mm-rtcap', text);
+      if (chance) cap.append(el('span', 'mm-rtch', chance));
+      b.style.left = f.x + 'px';
+      b.style.top = f.y + 'px';
+      b.style.width = f.w + 'px';
+      b.style.height = f.h + 'px';
+      cap.title = full + chance + (f.cap && breakdown(f.cap.parts) ? '\n' + breakdown(f.cap.parts) : '');
+      if (f.cap && f.cap.skill) b.style.setProperty('--sk', core.skillColor(f.cap.skill));
+      b.append(cap);
+      rt.append(b);
+    });
+    L.pluses.forEach((p) => {
+      const e = el('span', 'mm-rtplus');
+      if (p.need != null) e.append(el('span', 'mm-rtpn', '×' + fmtN(p.need)));
+      if (p.plus) e.append((p.need != null ? ' ' : '') + '+');
+      e.title = p.need != null ? T('needed for one craft: {n}', { n: fmtN(p.need) }) : '';
+      e.style.left = p.x + 'px';
+      e.style.top = p.y - 10 + 'px';
+      rt.append(e);
+    });
+    const items = new Map([
+      ['L', t.center],
+      ['R', t.center],
+    ]);
+    L.tiles.forEach((x) => {
+      if (x.tile && x.tile.path) items.set(x.tile.path, x.tile);
+      rt.append(treeTile(x));
+    });
+    L.notes.forEach((n) => {
+      const e = el(
+        'div',
+        'mm-rtnote' + (n.side === 'L' ? ' mm-rtsl' : ''),
+        n.state === 'loading' ? T('Loading…') : n.state === 'failed' ? T('Not loaded') : T('Nothing to unfold'),
+      );
+      e.style.left = n.x + 'px';
+      e.style.top = n.y + 'px';
+      e.style.width = n.w + 'px';
+      rt.append(e);
+    });
+    L.mores.forEach((m) => {
+      const e = el('div', 'mm-rtm' + (m.side === 'L' ? ' mm-rtsl' : ''));
+      const b = el('button', tr.menu === m.path ? 'on' : null, T('more recipes: {n}', { n: fmtN(m.rest) }));
+      e.style.left = m.x + 'px';
+      e.style.top = m.y + 'px';
+      e.style.width = m.w + 'px';
+      b.type = 'button';
+      b.title = T('Pick a recipe to add it to the tree');
+      b.onclick = () => {
+        tr.menu = tr.menu === m.path ? null : m.path;
+        drawTree();
+      };
+      e.append(b);
+      rt.append(e);
+      if (tr.menu === m.path) rt.append(treeMenu(m, items.get(m.path) || t.center));
+    });
+    if (tr.first) {
+      tr.first = false;
+      const w = tr.wrap,
+        cw = w.clientWidth || 0,
+        lw = L.center.x,
+        rw = Math.max(0, L.w - L.center.x - RT.G.bigW);
+      const at = Math.min(0.75, Math.max(0.25, lw + rw > 0 ? lw / (lw + rw) : 0.5));
+      w.scrollLeft = Math.max(0, L.center.x + RT.G.bigW / 2 - cw * at);
+      w.scrollTop = Math.max(0, L.center.y + RT.G.bigPicH / 2 - (w.clientHeight || 0) / 2);
+    }
+    pumpIcons();
+  }
+  async function toggleTile(t) {
+    const tr = tree;
+    if (!tr) return;
+    const opened = RT.toggle(tr.st, t.path),
+      key = keyOf(t.kind, t.id);
+    // A card that failed to load is asked again when the tile is unfolded again: one request per unfolding.
+    if (opened && tr.cards.get(key) === null) tr.cards.delete(key);
+    drawTree();
+    if (!opened || tr.cards.has(key)) return;
+    tr.cards.set(key, undefined);
+    const r = await safe(api().info_card(kindName(t.kind), t.id));
+    tr.cards.set(key, r && !r.error ? r : null);
+    if (tree === tr) drawTree();
+  }
+  // The tree is dragged with the left mouse button (review of 12.12: two scroll bars were the only way to move it).
+  // A press that moved more than PAN_MIN px is a drag: the click that ends it does not reach the tiles.
+  const PAN_MIN = 5;
+  function panByDrag(wrap) {
+    let from = null,
+      moved = false;
+    wrap.onmousedown = (e) => {
+      if (e.button === 0) {
+        from = { x: e.clientX, y: e.clientY, l: wrap.scrollLeft, t: wrap.scrollTop };
+        moved = false;
+      }
+    };
+    wrap.onmousemove = (e) => {
+      if (!from) return;
+      if (!(e.buttons & 1)) {
+        from = null;
+        wrap.classList.remove('mm-pan');
+        return;
+      }
+      const dx = e.clientX - from.x,
+        dy = e.clientY - from.y;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < PAN_MIN) return;
+      if (!moved) {
+        moved = true;
+        wrap.classList.add('mm-pan');
+      }
+      wrap.scrollLeft = from.l - dx;
+      wrap.scrollTop = from.t - dy;
+      if (e.preventDefault) e.preventDefault();
+    };
+    wrap.onmouseup = wrap.onmouseleave = () => {
+      from = null;
+      wrap.classList.remove('mm-pan');
+    };
+    if (wrap.addEventListener)
+      wrap.addEventListener(
+        'click',
+        (e) => {
+          if (moved) {
+            moved = false;
+            e.stopPropagation();
+            e.preventDefault();
+          }
+        },
+        true,
+      );
+  }
+  function renderTree(c) {
+    tree = null;
+    // The tiles of the previous tree are gone: their queued icons are not asked (pumpIcons skips what nobody wants).
+    iconWant = new Map();
+    // A card is being opened: icons the app had "not for now" are asked once more (user decision 12.12).
+    iconLater = new Set();
+    const has = (a) => Array.isArray(a) && a.length > 0;
+    if (!RT || (!has(c.needs) && !has(c.extract) && !has(c.uses))) return;
+    box.append(sec(T('RECIPES')));
+    const wrap = el('div', 'mm-rtw'),
+      rt = el('div', 'mm-rt');
+    wrap.append(rt);
+    box.append(wrap);
+    const more = (c.needs_more || 0) + (c.uses_more || 0);
+    if (more > 0) box.append(el('div', 'mm-pn', T('… {n} more', { n: more })));
+    box.append(el('div', 'mm-rtcred', ICON_CREDIT));
+    tree = { c, st: RT.newState(), cards: new Map(), menu: null, wrap, rt, first: true };
+    panByDrag(wrap);
+    drawTree();
+  }
+  // Icons: asked from the app one at a time (info_icon; it downloads on first use and answers from disk after),
+  // kept for this window as data: URLs. Only a data: URL of a PNG or WebP picture is put into <img>; anything else
+  // leaves the text tile. A queued icon that no tile of the current drawing needs any more is not asked.
+  // Answer of info_icon (the contract with minimap_lib/icons.py, IconStore.get): a "data:" string - the picture;
+  // null - there is no icon at all, remembered for this window; the string 'later' - no icon for now (no network,
+  // a failing source, a pause): not remembered, the tile stays text and the icon is asked again the next time a
+  // card is opened (renderTree) - not on a timer and not on every redraw of the same card. Anything else counts
+  // as null.
+  const ICON_KEEP = 600;
+  const ICON_LATER = 'later';
+  const iconCache = new Map();
+  let iconLater = new Set();
+  let iconWant = new Map(),
+    iconQ = [],
+    iconBusy = false;
+  const ICON_RX = /^data:image\/(png|webp);base64,[A-Za-z0-9+/]+=*$/;
+  function showIcon(pic, txt, src) {
+    if (!src) return;
+    const img = el('img', 'mm-rti');
+    img.alt = '';
+    img.src = src;
+    img.onerror = () => {
+      img.remove();
+      txt.hidden = false;
+    };
+    txt.hidden = true;
+    pic.append(img);
+  }
+  function wantIcon(kind, id, pic, txt) {
+    const key = keyOf(kind, id);
+    if (iconCache.has(key)) return showIcon(pic, txt, iconCache.get(key));
+    if (iconLater.has(key)) return;
+    if (!iconWant.has(key)) iconWant.set(key, []);
+    iconWant.get(key).push((src) => showIcon(pic, txt, src));
+    if (!iconQ.includes(key)) iconQ.push(key);
+  }
+  async function pumpIcons() {
+    if (iconBusy) return;
+    iconBusy = true;
+    try {
+      while (iconQ.length) {
+        const key = iconQ.shift();
+        if (!iconWant.has(key) || iconCache.has(key) || iconLater.has(key)) continue;
+        const [k, id] = key.split(':');
+        const r = await safe(api().info_icon(iconKind(k), Number(id)));
+        if (r === ICON_LATER) {
+          iconLater.add(key);
+          continue;
+        }
+        const src = typeof r === 'string' && ICON_RX.test(r) ? r : null;
+        if (iconCache.size >= ICON_KEEP) iconCache.delete(iconCache.keys().next().value);
+        iconCache.set(key, src);
+        (iconWant.get(key) || []).forEach((f) => f(src));
+      }
+    } finally {
+      iconBusy = false;
+    }
   }
   // "CALCULATOR" section at the end of the card: quantity and "Calculate" - a new working calculation with this
   // item on the Calculator tab of the same window. Only for items that have a recipe (c.needs).
@@ -235,6 +480,9 @@
   function renderSearch() {
     box.textContent = '';
     box.scrollTop = 0;
+    tree = null;
+    // No tree tiles on the screen: the icon queue stops here (what is already downloaded stays in iconCache).
+    iconWant = new Map();
     const head = el('div', 'mm-ph'),
       btns = el('span', 'mm-pbtns');
     cardButtons(btns, false);
@@ -347,6 +595,7 @@
     stopLoad();
     priceReq++;
     priceLoading = false;
+    freeHeight();
     if (cardCur && cardCur !== SEARCH) cardHist = core.pushHistory(cardHist, cardCur, HIST_MAX);
     searchOpen = true;
     cardCur = SEARCH;
@@ -390,9 +639,8 @@
       d.title = String(inf.desc);
       box.append(d);
     }
+    renderTree(c);
     box.append(sec(T('PRICES')), body);
-    renderNeeds(c);
-    renderUses(c);
     renderCalc(c);
     return body;
   }
@@ -425,7 +673,12 @@
       const rf = el('button', null, '⟳');
       rf.type = 'button';
       rf.title = T('Refresh prices now');
-      rf.onclick = () => showCard(loc, true);
+      // Only the price block is asked and drawn again: the card is not redrawn, so the unfolded branches, the
+      // picked frames and the scroll position of the card and of the tree stay (user's decision 12.12).
+      rf.onclick = () => {
+        stopLoad();
+        return loadPrice(body, loc, ++priceReq, true, 0);
+      };
       when.append(' ', rf);
     }
     foot.append(
@@ -448,6 +701,7 @@
   const PRICE_NAV_DELAY_MS = 400;
   async function showCard(loc, fresh = false, delayMs = 0) {
     stopLoad();
+    freeHeight();
     const req = ++priceReq;
     searchOpen = false;
     clearTimeout(sq.timer);
@@ -456,6 +710,33 @@
     last = null;
     changed();
     const body = renderCard(loc);
+    await loadPrice(body, loc, req, fresh, delayMs);
+  }
+  // Prices into the price block `body` of the open card; req - the value of priceReq this request belongs to.
+  // While a refresh is loading the block keeps its height (the table is replaced by one line; a shorter card
+  // would make the browser move the scroll position).
+  // The height is held for one price request (heldReq) and is released on every way that request ends or stops
+  // being the current one: its answer (prices or an error), its answer dropped as late, another card opened or
+  // asked for by the minimap, the search. A late answer of an older request does not release a newer hold.
+  let heldBody = null,
+    heldReq = 0;
+  // priceJob - the last price request of the open card: {body, loc, fresh, req} plus how it ended while it was
+  // not the current one (unsent - stopped during the pause, done/late - its answer came and was dropped).
+  let priceJob = null;
+  function freeHeight(req) {
+    if (!heldBody || (req != null && req !== heldReq)) return;
+    heldBody.style.minHeight = '';
+    heldBody = null;
+  }
+  async function loadPrice(body, loc, req, fresh, delayMs) {
+    const h = typeof body.offsetHeight === 'number' ? body.offsetHeight : 0;
+    freeHeight();
+    if (h > 0) {
+      body.style.minHeight = h + 'px';
+      heldBody = body;
+      heldReq = req;
+    }
+    body.textContent = '';
     priceLoading = true;
     const t0 = Date.now(),
       line = el('div', 'mm-pn mm-pl');
@@ -467,12 +748,24 @@
     tick();
     body.append(line);
     loadTimer = setInterval(tick, 1000);
+    const job = (priceJob = { body, loc, fresh, req });
     if (delayMs > 0) {
       await new Promise((r) => setTimeout(r, delayMs));
-      if (req !== priceReq) return;
+      if (job.req !== priceReq) {
+        job.unsent = true;
+        return freeHeight(req);
+      }
     }
     const c = await safe(api().info_price(loc.kind, loc.id, fresh === true));
-    if (req !== priceReq) return;
+    freeHeight(req);
+    if (job.req !== priceReq) {
+      job.done = true;
+      job.late = c;
+      return;
+    }
+    drawPrice(body, loc, c);
+  }
+  function drawPrice(body, loc, c) {
     stopLoad();
     priceLoading = false;
     if (c && !c.error) fillPrice(body, c, loc);
@@ -480,6 +773,20 @@
       body.textContent = '';
       body.append(el('div', 'mm-pn mm-pe', (c && c.error) || T('No response')));
     }
+  }
+  // The item asked for by the minimap did not open, so the previous card stays - and its price request was
+  // cancelled when the minimap's request arrived. Without this the price block would show "loading" forever.
+  // No extra request: the running one becomes current again, the dropped answer is drawn, and only a request
+  // that was stopped during the pause (never sent) is sent now.
+  function keepPrice() {
+    const j = priceJob;
+    if (!j || !priceLoading || !cardCur || cardCur.kind !== j.loc.kind || cardCur.id !== j.loc.id) return;
+    if (j.done) return drawPrice(j.body, j.loc, j.late);
+    if (j.unsent) {
+      stopLoad();
+      return loadPrice(j.body, j.loc, ++priceReq, j.fresh, 0);
+    }
+    j.req = priceReq;
   }
   let cardSeq = 0;
   async function localCard(kind, id, force) {
@@ -501,9 +808,13 @@
   }
   async function openCard(kind, id, force) {
     if (cardCur && cardCur.kind === kind && cardCur.id === id) return;
-    if (force) priceReq++;
+    if (force) {
+      priceReq++;
+      freeHeight();
+    }
     const req = priceReq;
     const loc = await localCard(kind, id, force);
+    if (!loc && force && req === priceReq) keepPrice();
     if (!loc || req !== priceReq) return false;
     if (cardCur) cardHist = core.pushHistory(cardHist, cardCur, HIST_MAX);
     else cardHist = [SEARCH];
@@ -578,6 +889,18 @@
     show,
     open(kind, id) {
       return env ? openCard(kindName(kind), id, true) : false;
+    },
+    // The app says the tree of the open card is stale (its order was changed in the minimap menu, or market orders
+    // came): the card's recipes are asked again and the tree is redrawn in place - prices and unfolded branches stay.
+    async refreshTree() {
+      const tr = tree;
+      if (!env || !tr || !tr.c || !canLink(tr.c.kind, tr.c.id)) return false;
+      const c = await safe(api().info_card(tr.c.kind, tr.c.id));
+      if (tree !== tr || !c || c.error) return false;
+      tr.c = c;
+      tr.menu = null;
+      drawTree();
+      return true;
     },
     state() {
       const it = cardCur && cardCur !== SEARCH ? cardCur : cardCur ? null : last;

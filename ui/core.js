@@ -210,51 +210,6 @@
   const fmtNum = (n) =>
     n == null || !isFinite(n) ? '—' : String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, numSep());
 
-  function groupUses(uses) {
-    const groups = [],
-      byKey = new Map();
-    for (const u of uses || []) {
-      if (!u) continue;
-      const skill = u.skill ? u.skill + (u.level != null ? ' ' + u.level : '') : '';
-      const station = u.station ? u.station + (u.tier ? ' T' + u.tier : '') : '';
-      const key = [u.skill || '', u.level == null ? '' : u.level, u.station || '', u.tier || ''].join('');
-      let g = byKey.get(key);
-      if (!g) {
-        g = {
-          head: [skill, station].filter(Boolean).join(' · '),
-          skill: u.skill || null,
-          level: u.level == null ? null : u.level,
-          station: u.station || null,
-          tier: u.tier || null,
-          rows: [],
-        };
-        Object.defineProperty(g, 'seen', { value: new Set() });
-        byKey.set(key, g);
-        groups.push(g);
-      }
-      const odd = (q) => q != null && q !== 1;
-      const qtyNote =
-        odd(u.out_qty) || odd(u.need_qty)
-          ? T('×{out} ← {need} pcs', { out: fmtNum(u.out_qty), need: fmtNum(u.need_qty) })
-          : '';
-      const ch = typeof u.chance === 'number' && u.chance < 1 ? fmtChance(u.chance) : '';
-      const row = { out: u.out || '?', note: [qtyNote, ch].filter(Boolean).join(' · ') };
-      const dup =
-        (u.out_kind == null ? '' : u.out_kind) +
-        '|' +
-        (u.out_id == null ? '' : u.out_id) +
-        '|' +
-        row.out +
-        '|' +
-        row.note;
-      if (g.seen.has(dup)) continue;
-      g.seen.add(dup);
-      if (u.ref !== undefined) row.ref = u.ref;
-      g.rows.push(row);
-    }
-    return groups;
-  }
-
   const SKILL_KEYS = {
     'Учёный': 'scholar',
     'Scholar': 'scholar',
@@ -336,6 +291,51 @@
     ...plotColors(user),
   });
 
+  // Empire territories (setting show_empires, docs/superpowers/specs/2026-12-12-minimap-empires-design.md). The
+  // bitjita map keeps its layers as one string, the same in the address (l=) and in localStorage
+  // "bitjita-map:v1" -> layers: only differences from the defaults, comma separated, sorted; "-cat" hides a
+  // category shown by default, "+cat" shows a hidden one (knowledge/bitjita-api.md, "Слои карты"). The empire
+  // layer is the category "territory", shown by default. The setting wins over the site's layer panel: every
+  // territory token is dropped, then "-territory" is added when the box is unticked. Empty result -> null.
+  const EMPIRE_CAT = 'territory';
+  // a layer token as the site writes it; anything else coming from the page address is not put back into it
+  const LAYER_TOKEN = /^[+-]?[a-z0-9][a-z0-9-]{0,39}$/i;
+  function empireLayers(layers, show) {
+    const toks = (typeof layers === 'string' ? layers.split(',') : []).filter(
+      (t) => t && t.replace(/^[+-]/, '') !== EMPIRE_CAT,
+    );
+    if (!show) toks.push('-' + EMPIRE_CAT);
+    return toks.length ? toks.sort().join(',') : null;
+  }
+  // New map address (hash, without "#") with the l= of the current address, the territory rule applied. The
+  // l= of the new address is ignored: the program never sets layers, the page (the user) does. l= goes right
+  // after the view, as the site writes it; an empty result means no l= at all. Changing the hash without l=
+  // resets the site's layers to its defaults (observed 12.12), so whoever changes the hash carries l= over.
+  function withEmpireLayers(newHash, curHash, show) {
+    const lPart = parts(curHash).find((p) => p.startsWith('l=')),
+      cur = lPart ? lPart.slice(2) : '';
+    let raw = cur;
+    try {
+      raw = decodeURIComponent(cur);
+    } catch (e) {}
+    const kept = raw
+      .split(',')
+      .filter((t) => LAYER_TOKEN.test(t))
+      .join(',');
+    const l = empireLayers(kept, show);
+    const np = parts(newHash).filter((p) => !p.startsWith('l='));
+    const head = np.length && VIEW.test(np[0]) ? [np.shift()] : [];
+    return [...head, ...(l ? ['l=' + l] : []), ...np].join('&');
+  }
+  // bitcraftmap keeps enabled layers as a JSON list of names (localStorage activeLayers); its empire layer is
+  // "Territories", off by default. Returns a new list, or null when the input is not a list.
+  const BCM_EMPIRES = 'Territories';
+  function bcmEmpireLayers(list, show) {
+    if (!Array.isArray(list)) return null;
+    if (show) return list.includes(BCM_EMPIRES) ? list.slice() : [...list, BCM_EMPIRES];
+    return list.filter((x) => x !== BCM_EMPIRES);
+  }
+
   function switchOn(el) {
     if (!el || typeof el.getAttribute !== 'function') return null;
     const a = el.getAttribute('aria-checked'),
@@ -368,9 +368,96 @@
     };
   }
 
+  // "Not in this region" and "Search everywhere" (docs/superpowers/specs/2026-12-12-minimap-search-everywhere-design.md).
+  // A row turns red only on a positively established zero: the number was read, loading is over, and the zero
+  // held on two checks in a row at least ZERO_GAP_MS apart. Anything that could not be read is not a zero.
+  // bitjita pill (map code 12.12, chunks/DeDYU9Xw.js): div[role=status] with "<name> — N node(s)", while loading
+  // a .animate-spin icon and "Reading live data…" / "N so far…", on failure "Could not reach the live data for
+  // this" or "Live data unreachable — showing our last copy…". The text is page data: it is only parsed here.
+  const ZERO_GAP_MS = 1500;
+  const PILL_MAX = 300; // longer text is not a pill as the site writes it
+  const PILL_ERRORS = ['Could not reach the live data', 'Live data unreachable'];
+  const PILL_TAIL =
+    /\s*(Reading live data(…|\.\.\.)?|\d[\d,]* so far(…|\.\.\.)?|Could not reach the live data for this|Live data unreachable\b.*)$/;
+  const PILL_COUNT = /^(.*\S)\s+[—–]\s+(\d{1,3}(?:,\d{3})+|\d+)\s+nodes?$/;
+  function parsePill(text, spin) {
+    const t = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+    if (!t || t.length > PILL_MAX) return { name: '', state: 'unknown', n: null };
+    const head = t.replace(PILL_TAIL, '').trim(),
+      m = PILL_COUNT.exec(head);
+    const name = m ? m[1].trim() : head;
+    if (spin) return { name, state: 'loading', n: null };
+    if (PILL_ERRORS.some((e) => t.includes(e))) return { name, state: 'error', n: null };
+    if (!m || head !== t) return { name, state: 'unknown', n: null };
+    const n = Number(m[2].replace(/,/g, ''));
+    return Number.isSafeInteger(n) ? { name, state: 'count', n } : { name, state: 'unknown', n: null };
+  }
+  // Number of nodes for an English name from the parsed pills; null ("don't know") when there is no pill for it,
+  // when two pills carry the name, when two ticked positions share it (allNames), or when it is not a plain count.
+  function pillCount(pills, name, allNames) {
+    if (!name || !Array.isArray(pills)) return null;
+    if ((Array.isArray(allNames) ? allNames : []).filter((x) => x === name).length > 1) return null;
+    const same = pills.filter((p) => p && p.name === name);
+    if (same.length !== 1 || same[0].state !== 'count') return null;
+    const n = same[0].n;
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  // bitcraftmap has no number on screen. Its resource / creature layers (site code 12.12, class with _pointsByRegion)
+  // have getPointCount() and keep the resource or creature id in _id, the name in _name. These are internal names:
+  // anything missing or ambiguous gives null. A resource and a creature may share an id - then the name decides.
+  function bcmLayerCount(layers, id, name) {
+    if (!Array.isArray(layers)) return null;
+    let c = layers.filter((l) => l && typeof l === 'object' && typeof l.getPointCount === 'function' && l._id === id);
+    if (c.length > 1) c = c.filter((l) => l._name === name);
+    if (c.length !== 1) return null;
+    let n;
+    try {
+      n = c[0].getPointCount();
+    } catch (e) {
+      return null;
+    }
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  function zeroVerdict(counts) {
+    if (!Array.isArray(counts) || !counts.length) return 'unknown';
+    const ok = (n) => Number.isSafeInteger(n) && n >= 0;
+    if (counts.some((n) => ok(n) && n > 0)) return 'nonzero';
+    return counts.every((n) => n === 0) ? 'zero' : 'unknown';
+  }
+  // Confirmation of a zero: rec is the previous record ({first, zero} or null). The first zero remembers its time,
+  // a zero at least gap ms later confirms it; any other verdict in between starts over.
+  function confirmZero(rec, verdict, now, gap = ZERO_GAP_MS) {
+    if (verdict !== 'zero') return { first: null, zero: false };
+    if (!rec || rec.first == null) return { first: now, zero: false };
+    return { first: rec.first, zero: !!rec.zero || now - rec.first >= gap };
+  }
+  // Which regions the map address asks for: bitjita "r=…" in the hash, bitcraftmap "regionId=…" ('' - none/all).
+  function regionKey(url) {
+    try {
+      const u = new URL(String(url)),
+        site = siteOf(u.hostname);
+      if (site === 'bitcraftmap') {
+        const v = u.searchParams.get('regionId');
+        return v ? 'regionId=' + v : '';
+      }
+      return parts(u.hash).find((p) => p.startsWith('r=')) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   const api = {
+    parsePill,
+    pillCount,
+    bcmLayerCount,
+    zeroVerdict,
+    confirmZero,
+    regionKey,
     switchOn,
     mergePlotColors,
+    empireLayers,
+    withEmpireLayers,
+    bcmEmpireLayers,
     liveKey,
     hashSelection,
     isMapUrl,
@@ -387,7 +474,6 @@
     camFromGl,
     camsAgree,
     fmtNum,
-    groupUses,
     skillColor,
     fmtChance,
     pushHistory,

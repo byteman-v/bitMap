@@ -287,6 +287,9 @@ def set_keepalive(sock):
     return ""
 
 
+_WANT_READ = ssl.SSLWantReadError
+
+
 class Conn:
     def __init__(self, host, port, path):
         raw = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
@@ -346,6 +349,12 @@ class Conn:
             except (socket.timeout, TimeoutError) as e:
                 if getattr(e, "errno", None) is not None:
                     raise
+                return None
+            # Measured 2026-12-12 (Windows 10, Python 3.11): a read on this socket, which has a timeout, sometimes
+            # ends with SSLWantReadError - three times in one day, each time the mirror read was dropped. The
+            # error means "no complete TLS record yet"; what was received stays in the TLS layer, so it is
+            # treated as silence and the caller's next recv goes on. Why Python raises it here is not established.
+            except _WANT_READ:
                 return None
             if not chunk:
                 raise ConnectionError("connection lost")

@@ -104,6 +104,34 @@
   const menu = document.createElement('div');
   menu.id = 'mm-menu';
   menu.hidden = true;
+  // The menu is split into four collapsible groups (player, map, window, calculator); under each setting there is a
+  // one-line hint, the same text as its tooltip where it has one. Collapsed groups are kept by the app (menu_closed).
+  const hint = (html) => '<div class="mm-hint">' + html + '</div>';
+  const group = (name, title, body) =>
+    '<div class="mm-grp" data-grp="' +
+    name +
+    '"><button type="button" class="mm-gh" id="mm-grp-' +
+    name +
+    '" aria-expanded="true">▾ ' +
+    title +
+    '</button><div class="mm-gb" id="mm-gb-' +
+    name +
+    '">' +
+    body +
+    '</div></div>';
+  const FIND_TIP = TH('Find the player and show them on the map'),
+    REGION_TIP = TH('Region whose resource nodes are shown');
+  const HOME_TIP = TH('Remember the map center as the home point: ⟲ goes there when the character is offline');
+  const MARKETS_TIP = TH('My markets: these regions are always in the ℹ️ price card and are highlighted');
+  const UNPACK_TIP = TH(
+    'The crafting calculator does not offer “package → item” recipes; the “pack” recipe is always there',
+  );
+  const ORDER_TIP = TH('Order of the “used to make” side of the recipe tree in the calculator’s Info tab');
+  const MINE_TIP = TH('Recipes your skill level allows go first, whatever the order');
+  const CALC_REGION_TIP = TH(
+    'The calculator’s storage icon counts your storages in this region; set once to where your character was first seen, change it here when you move',
+  );
+  const LANG_TIP = TH('Interface and game names language; the app restarts to apply it');
   menu.innerHTML =
     '<div class="mm-ph"><span>' +
     TH('Settings') +
@@ -112,59 +140,113 @@
     '">' +
     ICON('close', '✕') +
     '</button></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Nickname') +
-    '</span><div id="mm-nickBox"><input id="mm-nick" placeholder="' +
-    TH('Nickname') +
-    '" autocomplete="off">' +
-    '<button id="mm-find" title="' +
-    TH('Find the player and show them on the map') +
-    '">🔍</button><div id="mm-players" hidden></div></div></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Region') +
-    '</span><select id="mm-region" title="' +
-    TH('Region whose resource nodes are shown') +
-    '"></select></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Map') +
-    '</span><div class="mm-btns"><button id="mm-site-bcm" type="button" data-site="bitcraftmap">bitcraftmap</button>' +
-    '<button id="mm-site-bj" type="button" data-site="bitjita">bitjita</button></div></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Opacity') +
-    '</span><div class="mm-btns" id="mm-alphas"></div></div>' +
-    '<label class="mm-row mm-check"><input id="mm-auto" type="checkbox"><span>' +
-    TH('Hide when the game is not the active window') +
-    '</span></label>' +
-    '<div class="mm-row"><span>' +
-    TH('Home') +
-    '</span><div class="mm-btns"><button id="mm-home-set" type="button" title="' +
-    TH('Remember the map center as the home point: ⟲ goes there when the character is offline') +
-    '">' +
-    TH('Set current view as home') +
-    '</button></div></div>' +
-    '<div class="mm-row"><span>' +
-    TH('My markets') +
-    '</span><div class="mm-btns" id="mm-markets" title="' +
-    TH('My markets: these regions are always in the ℹ️ price card and are highlighted') +
-    '"></div></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Calculator') +
-    '</span><label class="mm-check"><input id="mm-unpack" type="checkbox" title="' +
-    TH('The crafting calculator does not offer “package → item” recipes; the “pack” recipe is always there') +
-    '">' +
-    '<span>' +
-    TH('Hide reverse recipes (unpacking, dismantling)') +
-    '</span></label></div>' +
-    '<div class="mm-row"><span>' +
-    TH('Language') +
-    '</span><select id="mm-lang" title="' +
-    TH('Interface and game names language; the app restarts to apply it') +
-    '"></select>' +
-    '<button id="mm-names" type="button" hidden>' +
-    ICON('reset', '⟳') +
-    '</button></div>' +
-    // what the names download is doing right now, inside the menu itself (a message outside can be missed)
-    '<div class="mm-row" id="mm-names-note" hidden></div>' +
+    group(
+      'player',
+      TH('Player'),
+      '<div class="mm-row"><span>' +
+        TH('Nickname') +
+        '</span><div id="mm-nickBox"><input id="mm-nick" placeholder="' +
+        TH('Nickname') +
+        '" autocomplete="off">' +
+        '<button id="mm-find" title="' +
+        FIND_TIP +
+        '">🔍</button><div id="mm-players" hidden></div></div></div>' +
+        hint(FIND_TIP) +
+        '<div class="mm-row"><span>' +
+        TH('My region') +
+        '</span><select id="mm-calc-region" title="' +
+        CALC_REGION_TIP +
+        '"></select></div>' +
+        hint(CALC_REGION_TIP) +
+        '<div class="mm-row"><span>' +
+        TH('Home') +
+        '</span><div class="mm-btns"><button id="mm-home-set" type="button" title="' +
+        HOME_TIP +
+        '">' +
+        TH('Set current view as home') +
+        '</button></div></div>' +
+        hint(HOME_TIP),
+    ) +
+    group(
+      'map',
+      TH('Map'),
+      '<div class="mm-row"><span>' +
+        TH('Map site') +
+        '</span><div class="mm-btns"><button id="mm-site-bcm" type="button" data-site="bitcraftmap">bitcraftmap</button>' +
+        '<button id="mm-site-bj" type="button" data-site="bitjita">bitjita</button></div></div>' +
+        hint(TH('Which site shows the map: bitcraftmap or bitjita')) +
+        '<div class="mm-row"><span>' +
+        TH('Region') +
+        '</span><select id="mm-region" title="' +
+        REGION_TIP +
+        '"></select></div>' +
+        hint(REGION_TIP) +
+        '<label class="mm-row mm-check"><input id="mm-empires" type="checkbox"><span>' +
+        TH('Show empire territories') +
+        '</span></label>' +
+        hint(TH('Empire borders on the map; applies to both sites')),
+    ) +
+    group(
+      'window',
+      TH('Window'),
+      '<div class="mm-row"><span>' +
+        TH('Opacity') +
+        '</span><div class="mm-btns" id="mm-alphas"></div></div>' +
+        hint(TH('How transparent the minimap window is over the game')) +
+        '<label class="mm-row mm-check"><input id="mm-auto" type="checkbox"><span>' +
+        TH('Hide when the game is not the active window') +
+        '</span></label>' +
+        hint(TH('The minimap window disappears when you switch from the game to another program')) +
+        '<div class="mm-row"><span>' +
+        TH('Language') +
+        '</span><select id="mm-lang" title="' +
+        LANG_TIP +
+        '"></select>' +
+        '<button id="mm-names" type="button" hidden>' +
+        ICON('reset', '⟳') +
+        '</button></div>' +
+        hint(LANG_TIP) +
+        // what the names download is doing right now, inside the menu itself (a message outside can be missed)
+        '<div class="mm-row" id="mm-names-note" hidden></div>',
+    ) +
+    group(
+      'calc',
+      TH('Calculator'),
+      '<div class="mm-row"><span>' +
+        TH('My markets') +
+        '</span><div class="mm-btns" id="mm-markets" title="' +
+        MARKETS_TIP +
+        '"></div></div>' +
+        hint(MARKETS_TIP) +
+        '<div class="mm-row"><span></span><label class="mm-check"><input id="mm-unpack" type="checkbox" title="' +
+        UNPACK_TIP +
+        '">' +
+        '<span>' +
+        TH('Hide reverse recipes (unpacking, dismantling)') +
+        '</span></label></div>' +
+        hint(UNPACK_TIP) +
+        '<div class="mm-row"><span>' +
+        TH('Recipe tree') +
+        '</span><select id="mm-uses-order" title="' +
+        ORDER_TIP +
+        '">' +
+        '<option value="orders">' +
+        TH('by market orders') +
+        '</option><option value="name">' +
+        TH('by name') +
+        '</option>' +
+        '<option value="level">' +
+        TH('by skill level') +
+        '</option></select></div>' +
+        hint(ORDER_TIP) +
+        '<div class="mm-row"><span></span><label class="mm-check"><input id="mm-mine-first" type="checkbox" title="' +
+        MINE_TIP +
+        '">' +
+        '<span>' +
+        TH('Mine first (by skill level)') +
+        '</span></label></div>' +
+        hint(MINE_TIP),
+    ) +
     '<div class="mm-row mm-resetrow" id="mm-resetrow"><button id="mm-reset-all" type="button">' +
     TH('Reset everything to defaults') +
     '</button></div>';
@@ -296,7 +378,10 @@
 
   function setUrl(r, keepView) {
     if (!r) return;
-    if (r.track) rememberTrack(r.track);
+    if (r.track) {
+      rememberTrack(r.track);
+      if (state && Array.isArray(r.track)) state.track = r.track;
+    }
     if (r.error) {
       msg(r.error, MSG_LONG);
       return;
@@ -307,9 +392,11 @@
       location.href = r.url;
       return;
     }
+    noteRegions(r.url);
     if (BCM) return setUrlBcm(r.url, keepView);
     let h = r.url.split('#')[1] || '';
     if (keepView) h = core.withCurrentView(h, location.hash);
+    h = core.withEmpireLayers(h, layerSrc(), empiresOn());
     if (location.pathname !== '/map') {
       location.href = r.url;
       return;
@@ -344,10 +431,144 @@
     $('qn').hidden = !n;
     $('qx').hidden = !$('q').value && !n;
   }
+  // "Not in this region" / "Search everywhere". A ticked row turns muted red only on a positively established zero
+  // (mmCore.parsePill / pillCount / bcmLayerCount / zeroVerdict / confirmZero): bitjita - the site's pill "<name> —
+  // N nodes" (selector "pill", hidden by the minimap but still in the markup) matched by the English name from
+  // Api.track; bitcraftmap - the point count of the map's Leaflet layer with the resource id, read no earlier than
+  // BCM_ZERO_WAIT_MS after a selection or region change. Page text and objects are data only: nothing from them
+  // goes into the markup or to the app. The button turns "everywhere" on for its position (Api.set_everywhere):
+  // the map then shows all regions for everything ticked. bitjita: the button is on red rows and on rows with
+  // "everywhere" on; bitcraftmap: on every ticked row, because a zero there may stay unknown.
+  const ZERO_TICK_MS = 1000,
+    BCM_ZERO_WAIT_MS = 3000;
+  const zeroRecs = new Map();
+  let zeroRegions = null,
+    zeroSince = Date.now();
+  const keyOf = (it) => it.kind + ':' + it.id;
+  const chosenOf = (it) => chosenList().find((c) => c.kind === it.kind && c.id === it.id) || null;
+  const isZero = (it) => {
+    const r = zeroRecs.get(keyOf(it));
+    return !!(r && r.zero);
+  };
+  const zeroKeys = () =>
+    [...zeroRecs]
+      .filter(([, r]) => r.zero)
+      .map(([k]) => k)
+      .sort()
+      .join('|');
+  function noteRegions(url) {
+    const k = core.regionKey(url);
+    if (BCM) zeroSince = Date.now();
+    if (k === zeroRegions) return;
+    const had = zeroKeys();
+    zeroRegions = k;
+    zeroRecs.clear();
+    if (had && !$('list').hidden) renderList();
+  }
+  function readPills() {
+    const S = window.__MM_SEL || {};
+    let els = [];
+    if (!S.pill || !S.pillSpin || !S.pillBody) return [];
+    try {
+      els = Array.from(document.querySelectorAll(S.pill));
+    } catch (e) {
+      return [];
+    }
+    return els.map((el) => {
+      let spin = false,
+        text = '';
+      try {
+        spin = !!el.querySelector(S.pillSpin);
+        const body = el.querySelector(S.pillBody);
+        text = body ? body.textContent : '';
+      } catch (e) {}
+      return core.parsePill(text, spin);
+    });
+  }
+  function bcmLayers() {
+    const m = lf(),
+      out = [];
+    if (!m || typeof m.eachLayer !== 'function') return out;
+    try {
+      m.eachLayer((l) => {
+        out.push(l);
+      });
+    } catch (e) {
+      return [];
+    }
+    return out;
+  }
+  function zeroCounts(c, countOf, track) {
+    const ids = c.kind === 'grp' ? (Array.isArray(c.ids) ? c.ids.map((id) => ['res', id]) : []) : [[c.kind, c.id]];
+    return ids.map(([k, id]) => {
+      const t = track.find((x) => x && x.kind === k && x.id === id);
+      return t && typeof t.name === 'string' ? countOf(id, t.name) : null;
+    });
+  }
+  function zeroTick(now = Date.now()) {
+    if (!state || selecting) return;
+    if (
+      BCM &&
+      (now - zeroSince < BCM_ZERO_WAIT_MS ||
+        !window.mmSplash ||
+        window.mmSplash.visible ||
+        (window.mmBcmTrack && window.mmBcmTrack.busy))
+    )
+      return;
+    const track = Array.isArray(state.track) ? state.track : [];
+    let countOf;
+    if (BCM) {
+      const layers = bcmLayers();
+      countOf = (id, name) => core.bcmLayerCount(layers, id, name);
+    } else {
+      const pills = readPills(),
+        names = track.map((t) => t && t.name);
+      countOf = (id, name) => core.pillCount(pills, name, names);
+    }
+    const was = zeroKeys(),
+      live = new Set();
+    for (const c of chosenList()) {
+      const k = keyOf(c);
+      live.add(k);
+      zeroRecs.set(k, core.confirmZero(zeroRecs.get(k), core.zeroVerdict(zeroCounts(c, countOf, track)), now));
+    }
+    for (const k of [...zeroRecs.keys()]) if (!live.has(k)) zeroRecs.delete(k);
+    if (zeroKeys() !== was && !$('list').hidden) renderList();
+  }
+  setInterval(zeroTick, ZERO_TICK_MS);
+  function everywhere(it, on) {
+    const p = pickChain.then(() => everywhereNow(it, on));
+    pickChain = p.catch(() => {});
+    return p;
+  }
+  async function everywhereNow(it, on) {
+    if (!it || !state) return;
+    msg('');
+    await withSelecting(async () => {
+      const r = await safe(api().set_everywhere(it.kind, it.id, on));
+      if (!r) return;
+      if (r.error) {
+        msg(r.error, MSG_LONG);
+        return;
+      }
+      if (Array.isArray(r.chosen)) state.chosen = r.chosen;
+      await setUrl(r, true);
+    });
+    renderList();
+  }
   function pickRow(it, i) {
     const d = document.createElement('div'),
       on = isChosen(it);
-    d.className = 'mm-pick' + (on ? ' on' : '') + (i === sel ? ' sel' : '') + (it.kind === 'grp' ? ' mm-grp' : '');
+    const c = on ? chosenOf(it) : null,
+      ev = !!(c && c.everywhere === true),
+      zero = on && isZero(it);
+    d.className =
+      'mm-pick' +
+      (on ? ' on' : '') +
+      (i === sel ? ' sel' : '') +
+      (it.kind === 'grp' ? ' mm-grp' : '') +
+      (zero ? ' mm-zero' : '');
+    if (zero) d.title = ev ? T('No nodes anywhere on the map') : T('No nodes in this region of the map');
     const box = document.createElement('span');
     box.className = 'mm-box';
     if (on) box.innerHTML = ICON('check', '✓');
@@ -358,6 +579,20 @@
     txt.textContent = (it.kind === 'grp' ? '⚓ ' : '') + it.label;
     nm.append(txt);
     d.append(box, nm);
+    if (on && (zero || ev || BCM)) {
+      const b = document.createElement('span');
+      b.className = 'mm-ev' + (ev ? ' on' : '');
+      b.textContent = ev ? T('Here only') : T('Search everywhere');
+      b.title = ev
+        ? T('Back to the region from the settings')
+        : T('Show it in all regions of the world (applies to everything ticked, may be slow)');
+      b.onmousedown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        everywhere(it, !ev);
+      };
+      d.append(b);
+    }
     d.onmousedown = (e) => {
       e.preventDefault();
       pick(it);
@@ -864,6 +1099,197 @@
       4000,
     );
   };
+
+  // Empire territories: one app setting for both sites; it wins over the site's own layer panel. bitjita: the
+  // early script camhook.js puts the rule into localStorage "bitjita-map:v1" -> layers before the map starts;
+  // setUrl carries l= over with the same rule; a toggle rebuilds l= in the current hash (the map applies
+  // layers on hashchange, no reload). bitcraftmap: lfhook.js keeps "Territories" in activeLayers in line with
+  // the setting at every load; a toggle edits activeLayers and reloads (the site has no live switch).
+  // The early scripts only know the value from the program start, so the current one goes to this tab's
+  // sessionStorage "mm-empires" for the next load, and a load that applied another value is corrected here.
+  const EMP_SS = 'mm-empires',
+    BJ_KEY = 'bitjita-map:v1';
+  function empiresOn() {
+    if (state && typeof state.show_empires === 'boolean') return state.show_empires;
+    const p = window.__MM_BJ_PREFS,
+      b = window.__MM_BCM_PREFS;
+    return BCM
+      ? !!(b && Array.isArray(b.layers) && b.layers.includes('Territories'))
+      : !!(p && p.show_empires === true);
+  }
+  function rememberEmpires(on) {
+    try {
+      sessionStorage.setItem(EMP_SS, on ? '1' : '0');
+      return sessionStorage.getItem(EMP_SS) === (on ? '1' : '0');
+    } catch (e) {
+      return false;
+    }
+  }
+  function hashLayers(h) {
+    const p = String(h || '')
+      .replace(/^#/, '')
+      .split('&')
+      .find((x) => x.startsWith('l='));
+    if (!p) return '';
+    try {
+      return decodeURIComponent(p.slice(2));
+    } catch (e) {
+      return p.slice(2);
+    }
+  }
+  // Where setUrl takes l= from: the current address; while the address has no l= yet (the site adds it a
+  // moment after load), the layers the site keeps in its storage, so that they are not lost. Read only.
+  function layerSrc() {
+    if (/(^|[#&])l=/.test(location.hash)) return location.hash;
+    let stored = null;
+    try {
+      const o = JSON.parse(localStorage.getItem(BJ_KEY));
+      if (o && typeof o.layers === 'string') stored = o.layers;
+    } catch (e) {}
+    return stored ? 'l=' + stored : '';
+  }
+  // bitcraftmap: cap on the corrective reload. Before initEmpires reloads the page it leaves the mark
+  // "mm-empires-fix" ("1" / "0", the value being applied) in this tab's sessionStorage. A load that still
+  // differs with the mark in place is not reloaded again (measured: after the corrective reload the layer state
+  // may still differ from the checkbox; the cause is not established): one journal
+  // line instead. The mark is dropped when the page agrees with the setting, when the site's list cannot be
+  // read (nothing to compare with) or when the user flips the box.
+  const EMP_FIX = 'mm-empires-fix';
+  function fixMark() {
+    try {
+      return sessionStorage.getItem(EMP_FIX);
+    } catch (e) {
+      return null;
+    }
+  }
+  function dropFix() {
+    try {
+      sessionStorage.removeItem(EMP_FIX);
+    } catch (e) {}
+  }
+  function markFix(on) {
+    const v = on ? '1' : '0';
+    try {
+      sessionStorage.setItem(EMP_FIX, v);
+      return sessionStorage.getItem(EMP_FIX) === v;
+    } catch (e) {
+      return false;
+    }
+  }
+  // fix - the call is the corrective one from initEmpires (leaves the mark before the reload).
+  function applyEmpires(on, fix) {
+    const saved = rememberEmpires(on);
+    if (BCM) {
+      let raw = null,
+        list = null;
+      try {
+        raw = localStorage.getItem('activeLayers');
+      } catch (e) {
+        return false;
+      }
+      if (raw === null) {
+        const b = window.__MM_BCM_PREFS;
+        list = b && Array.isArray(b.layers) ? b.layers : [];
+      } else {
+        try {
+          list = JSON.parse(raw);
+        } catch (e) {
+          return false;
+        }
+      }
+      const next = core.bcmEmpireLayers(list, on);
+      if (!next || JSON.stringify(next) === raw) return false;
+      try {
+        localStorage.setItem('activeLayers', JSON.stringify(next));
+      } catch (e) {
+        return false;
+      }
+      // No reload without a working sessionStorage (the value or the mark was not stored): say so in the journal.
+      if (!saved || (fix && !markFix(on))) {
+        safe(
+          api().log_once(
+            'bitcraftmap: sessionStorage is not writable — empire layer switch waits for a restart (no reload)',
+          ),
+        );
+        return false;
+      }
+      keepMsg();
+      location.reload();
+      return true;
+    }
+    let stored = null;
+    try {
+      let obj = {};
+      try {
+        const o = JSON.parse(localStorage.getItem(BJ_KEY));
+        if (o && typeof o === 'object' && !Array.isArray(o)) obj = o;
+      } catch (e) {}
+      obj.layers = core.empireLayers(obj.layers, on);
+      stored = obj.layers;
+      localStorage.setItem(BJ_KEY, JSON.stringify(obj));
+    } catch (e) {}
+    if (!core.isMapPage(location)) return false;
+    const src = /(^|[#&])l=/.test(location.hash) ? location.hash : stored ? 'l=' + stored : '';
+    const h = core.withEmpireLayers(location.hash, src, on);
+    if ('#' + h !== location.hash) location.replace('#' + h);
+    return false;
+  }
+  function showEmpires(on) {
+    $('empires').checked = !!on;
+  }
+  $('empires').onchange = async () => {
+    if (!state) return;
+    const r = await safe(api().set_show_empires($('empires').checked));
+    if (r !== true && r !== false) {
+      showEmpires(state.show_empires);
+      if (r && r.error) msg(r.error, MSG_LONG);
+      return;
+    }
+    state.show_empires = r;
+    showEmpires(r);
+    dropFix();
+    applyEmpires(r);
+  };
+  // Check after load (bitjita): about 2 s after load, with the box unticked, the address must carry l= with
+  // "-territory", as the site writes it from its storage. Verified on a good case only (browser, 12.12): a miss
+  // is a sign that the site changed its scheme, not proof that the layer is visible.
+  const EMP_CHECK_MS = 2000,
+    EMP_CHECK_TRIES = 5;
+  function checkEmpires(tries) {
+    if (BCM || empiresOn() || !core.isMapPage(location)) return;
+    if (window.mmSplash && window.mmSplash.visible && tries > 0) {
+      setTimeout(() => checkEmpires(tries - 1), EMP_CHECK_MS);
+      return;
+    }
+    if (!hashLayers(location.hash).split(',').includes('-territory'))
+      safe(api().log_once('bitjita: empire layer switch did not apply'));
+  }
+  function initEmpires() {
+    const on = empiresOn();
+    showEmpires(on);
+    if (typeof state.show_empires !== 'boolean') return;
+    let applied = window.__mmEmpires;
+    if (BCM) {
+      try {
+        const l = JSON.parse(localStorage.getItem('activeLayers'));
+        applied = Array.isArray(l) ? l.includes('Territories') : undefined;
+      } catch (e) {
+        applied = undefined;
+      }
+    }
+    if (applied === on || (BCM && applied === undefined)) {
+      rememberEmpires(on);
+      dropFix();
+    } else if (BCM && fixMark() === (on ? '1' : '0')) {
+      rememberEmpires(on);
+      safe(
+        api().log_once(
+          'bitcraftmap: empire layer switch did not hold after a reload (the layer state still differs from the checkbox; no more reloads)',
+        ),
+      );
+    } else if (applyEmpires(on, true)) return;
+    setTimeout(() => checkEmpires(EMP_CHECK_TRIES), EMP_CHECK_MS);
+  }
   function showUnpack(on) {
     $('unpack').checked = on !== false;
   }
@@ -877,6 +1303,67 @@
     }
     state.calc_hide_unpack = r;
     showUnpack(r);
+  };
+  // Recipe tree settings of the calculator: the app accepts only the three order names / a boolean and answers with
+  // the written value; the open calculator picks it up by itself. A missing field (older app) - the defaults.
+  const USES_ORDERS = ['orders', 'name', 'level'];
+  function showTreePrefs(order, mine) {
+    $('uses-order').value = USES_ORDERS.includes(order) ? order : 'orders';
+    $('mine-first').checked = mine !== false;
+  }
+  $('uses-order').onchange = async () => {
+    if (!state) return;
+    const r = await safe(api().set_calc_uses_order($('uses-order').value));
+    if (!USES_ORDERS.includes(r)) {
+      showTreePrefs(state.calc_uses_order, state.calc_mine_first);
+      if (r && r.error) msg(r.error, MSG_LONG);
+      return;
+    }
+    state.calc_uses_order = r;
+    showTreePrefs(r, state.calc_mine_first);
+  };
+  // "My region" of the calculator: 0 means not set yet, shown as a dash option.
+  function showCalcRegion(region) {
+    const sel = $('calc-region'),
+      ids = (state.regions || []).map((x) => x[0]);
+    sel.textContent = '';
+    if (!ids.includes(region)) {
+      const o = document.createElement('option');
+      o.value = 0;
+      o.textContent = '—';
+      sel.appendChild(o);
+      region = 0;
+    }
+    (state.regions || []).forEach(([id, name]) => {
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = name;
+      sel.appendChild(o);
+    });
+    sel.value = region;
+  }
+  $('calc-region').onchange = async () => {
+    const want = +$('calc-region').value;
+    if (!want) return;
+    const r = await safe(api().set_calc_region(want));
+    if (typeof r !== 'number') {
+      showCalcRegion(state.calc_region);
+      if (r && r.error) msg(r.error, MSG_LONG);
+      return;
+    }
+    state.calc_region = r;
+    showCalcRegion(r);
+  };
+  $('mine-first').onchange = async () => {
+    if (!state) return;
+    const r = await safe(api().set_calc_mine_first($('mine-first').checked));
+    if (r !== true && r !== false) {
+      showTreePrefs(state.calc_uses_order, state.calc_mine_first);
+      if (r && r.error) msg(r.error, MSG_LONG);
+      return;
+    }
+    state.calc_mine_first = r;
+    showTreePrefs(state.calc_uses_order, r);
   };
   for (const [code, name] of I18N.langs()) {
     const o = document.createElement('option');
@@ -1088,6 +1575,7 @@
     yes.type = no.type = 'button';
     yes.onclick = () => {
       yes.disabled = no.disabled = true;
+      showGroups([]);
       Promise.resolve(safe(api().reset_all())).then(
         () => resetRow(false),
         () => resetRow(false),
@@ -1096,6 +1584,49 @@
     no.onclick = () => resetRow(false);
     row.append(t, yes, no);
   }
+  // Collapsible groups: a click on a group header collapses or expands it at once and sends the whole list of
+  // collapsed groups to the app; a refusal or a bridge failure puts the groups back as they were. One call at a time.
+  const GROUPS = [
+    ['player', 'Player'],
+    ['map', 'Map'],
+    ['window', 'Window'],
+    ['calc', 'Calculator'],
+  ];
+  const closedOf = (v) => (Array.isArray(v) ? GROUPS.map((g) => g[0]).filter((n) => v.includes(n)) : []);
+  let menuClosed = [],
+    groupsBusy = false,
+    groupsTouched = false;
+  function showGroups(closed) {
+    menuClosed = closedOf(closed);
+    for (const [name, title] of GROUPS) {
+      const open = !menuClosed.includes(name),
+        h = $('grp-' + name);
+      h.textContent = (open ? '▾ ' : '▸ ') + T(title);
+      h.ariaExpanded = String(open);
+      $('gb-' + name).hidden = !open;
+    }
+  }
+  async function toggleGroup(name) {
+    if (groupsBusy) return;
+    groupsBusy = true;
+    groupsTouched = true;
+    const prev = menuClosed.slice();
+    try {
+      showGroups(prev.includes(name) ? prev.filter((n) => n !== name) : prev.concat(name));
+      const r = await safe(api().set_menu_closed(menuClosed));
+      if (!Array.isArray(r)) {
+        showGroups(prev);
+        if (r && r.error) msg(r.error, MSG_LONG);
+        return;
+      }
+      showGroups(r);
+      if (state) state.menu_closed = menuClosed.slice();
+    } finally {
+      groupsBusy = false;
+    }
+  }
+  for (const [name] of GROUPS) $('grp-' + name).onclick = () => toggleGroup(name);
+  showGroups([]);
   function closeMenu() {
     resetRow(false);
     menu.hidden = true;
@@ -1112,6 +1643,13 @@
     menu.hidden = false;
     $('gear').classList.add('on');
     placeNotes();
+    if (state && !state.calc_region)
+      safe(api().state()).then((s) => {
+        if (s && s.calc_region) {
+          state.calc_region = s.calc_region;
+          showCalcRegion(s.calc_region);
+        }
+      });
   };
   document.addEventListener(
     'pointerdown',
@@ -1139,8 +1677,15 @@
   };
   resetRow(false);
 
-  const XP_POLL_MS = 2000;
+  // The xp call is local (no network), so it is polled every second.
+  const XP_POLL_MS = 1000;
+  // Under 10 minutes the time left shows seconds too ("7 min 40 s", under a minute "40 s"); from 10 minutes on,
+  // whole minutes or hours and minutes as before.
   const fmtEta = (sec) => {
+    if (sec < 600) {
+      const s = Math.max(0, Math.round(sec));
+      return s < 60 ? T('{s} s', { s }) : T('{m} min {s} s', { m: Math.floor(s / 60), s: s % 60 });
+    }
     const m = Math.max(1, Math.round(sec / 60));
     return m < 60 ? T('{m} min', { m }) : T('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 });
   };
@@ -1385,12 +1930,14 @@
     el,
     closeMenu,
     placeNotes,
+    zeroTick,
   };
 
   async function init() {
     state = await safe(api().state());
     if (!state) return;
     rememberTrack(state.track);
+    zeroRegions = core.regionKey(state.url);
     state.regions.forEach(([id, name]) => {
       const o = document.createElement('option');
       o.value = id;
@@ -1411,7 +1958,12 @@
     $('follow').classList.toggle('on', state.follow);
     showAlpha(state.alpha);
     showAuto(!!state.auto_hide);
+    initEmpires();
     showUnpack(state.calc_hide_unpack);
+    showTreePrefs(state.calc_uses_order, state.calc_mine_first);
+    showCalcRegion(state.calc_region);
+    // A state snapshot asked before the user's click on a group header must not undo that click.
+    if (!groupsTouched) showGroups(state.menu_closed);
     showNames(state.names);
     if (state.names && state.names.auto) window.namesAuto(state.names.auto);
     tier = +state.search_tier || 0;

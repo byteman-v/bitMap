@@ -28,6 +28,41 @@
       if (p.base) ls.setItem('activeBaseLayer', p.base);
     }
   } catch (e) {}
+  // Empire territories: the app setting wins over the site's layer panel, so at every load the layer
+  // "Territories" in activeLayers is brought in line with it. The setting is the startup snapshot (bcm_prefs
+  // lists "Territories" only when the box is ticked) unless the header (overlay.js) has put the current value
+  // into this tab's sessionStorage "mm-empires" ("1" / "0"). The value applied is left in window.__mmEmpires.
+  // The list edit is mmCore.bcmEmpireLayers; the copy below is its fallback (reference and tests: core.js).
+  try {
+    const p = window.__MM_BCM_PREFS,
+      ls = window.localStorage;
+    let show = p && Array.isArray(p.layers) ? p.layers.includes('Territories') : null;
+    try {
+      const v = window.sessionStorage && window.sessionStorage.getItem('mm-empires');
+      if (v === '1' || v === '0') show = v === '1';
+    } catch (e) {}
+    const raw = show !== null && ls ? ls.getItem('activeLayers') : null;
+    if (raw !== null) {
+      const core = window.mmCore;
+      const edit =
+        core && core.bcmEmpireLayers
+          ? core.bcmEmpireLayers
+          : (list, on) => {
+              if (!Array.isArray(list)) return null;
+              if (on) return list.includes('Territories') ? list.slice() : [...list, 'Territories'];
+              return list.filter((x) => x !== 'Territories');
+            };
+      let list = null;
+      try {
+        list = JSON.parse(raw);
+      } catch (e) {}
+      const next = edit(list, show);
+      if (next) {
+        if (JSON.stringify(next) !== raw) ls.setItem('activeLayers', JSON.stringify(next));
+        window.__mmEmpires = show;
+      }
+    }
+  } catch (e) {}
   const maps = [],
     seen = new WeakSet();
   function capture(m) {

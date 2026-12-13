@@ -1,6 +1,7 @@
 # BitCraft crafting calculator: its own frameless always-on-top window with the local page ui/calc.
 # A separate process next to the minimap, started by it on demand. Recipes come from the local game
-# reference; the only network use is the player's skill levels and tools. The calculator closes together
+# reference; the network is used for the player's skill levels and tools (bitjita) and, since 0.3.0, for the
+# player's own storages (the game mirror, minimap_lib/stock.py). The calculator closes together
 # with the minimap: on exit the minimap leaves a "close" request, and MapWatch covers its crash.
 # Since 11.12 the X only hides the window: the process and the page live on, the next request from the
 # minimap shows the same window. The minimap starts the calculator hidden (--hidden) soon after its own
@@ -26,8 +27,10 @@ from minimap_lib import (
     i18n,
     infoapi,
     lifecycle,
+    orders,
     refwatch,
     settings as cfg,
+    stock,
     webguard,
     winctl,
     winpos,
@@ -176,9 +179,11 @@ class CalcApi:
         wall=time.time,
         marks=None,
         info=None,
+        stock=None,
     ):
         self._store, self._cache, self._me, self._request_file = store, cache, me, Path(request_file)
         self._info = info
+        self._stock = stock
         self._logger = logger
         self._later = save_later or (lambda delay: store.save())
         self._flush = flush or (lambda: None)
@@ -273,6 +278,17 @@ class CalcApi:
             self.note_once(f"player snapshot: {type(e).__name__}: {e}")
             return None
 
+    # Own storages of the player for the tree icons (stock.StockSource.get). The read itself runs in its own
+    # thread; a hidden window gets only what is already known (no reads while nobody looks).
+    def stock(self, refresh=False):
+        if self._stock is None:
+            return None
+        try:
+            return self._stock.get(refresh, fetch=not self._hidden)
+        except Exception as e:
+            self.note_once(f"stock: {type(e).__name__}: {e}")
+            return None
+
     # Info tab: the item card (instant, from the local reference), prices by region (network) and the item
     # search. The work is done by infoapi.InfoApi; a failure here becomes an answer for the page, not a crash.
     def _info_call(self, what, call, empty):
@@ -297,6 +313,13 @@ class CalcApi:
     def info_search(self, query, tier=None):
         return self._info_call("search", lambda: self._info.search(query, tier), [])
 
+    def _tree_news(self):
+        news = getattr(self._info, "tree_news", None)
+        return self._info_call("tree news", lambda: bool(news and news()), False)
+
+    def info_icon(self, kind, id_):
+        return self._info_call("icon", lambda: self._info.icon(kind, id_), None)
+
     # Polled by the page every 120 ms. Possible answers: a request from the minimap ({"kind", "id",
     # "qty"} - new calculation, {"show": True} - raise the window, {"info": True} with an optional "kind" and "id" -
     # show the Info tab, on that item if given); {"data": True} - recipe data should be
@@ -319,6 +342,8 @@ class CalcApi:
             answer = req
         else:
             answer = {"data": True} if self._cache.stale() or self._unpack_changed() else None
+            if answer is None and self._tree_news():
+                answer = {"tree": True}
         why = self._store.write_error()
         news = self._write_news(why)
         more = {} if news is None else {"write": news}
@@ -596,21 +621,34 @@ def hook_user_close(window, api):
         log_exc("window closing hook")
 
 
-def hide_unpack_from(settings_file):
-    return cfg.load_settings(settings_file, strict=True).calc_hide_unpack
+def tree_prefs_from(settings_file):
+    s = cfg.load_settings(settings_file, strict=True)
+    return s.calc_uses_order, s.calc_mine_first
 
 
-def player_id_from(settings_file):
-    last = [""]
+def _setting_from(settings_file, field, first):
+    last = [first]
 
     def read():
         try:
-            last[0] = cfg.load_settings(settings_file, strict=True).player_id
+            last[0] = getattr(cfg.load_settings(settings_file, strict=True), field)
         except OSError:
             pass
         return last[0]
 
     return read
+
+
+def calc_region_from(settings_file):
+    return _setting_from(settings_file, "calc_region", 0)
+
+
+def hide_unpack_from(settings_file):
+    return cfg.load_settings(settings_file, strict=True).calc_hide_unpack
+
+
+def player_id_from(settings_file):
+    return _setting_from(settings_file, "player_id", "")
 
 
 def default_place(settings_file):
@@ -780,8 +818,18 @@ def make_parts(settings_file):
         ref, player_id_from(settings_file), calcme.xp_file_path(settings_file), log=log, rev=lambda: cache.rev
     )
     request_file = calclaunch.request_path(settings_file)
+    market = orders.MarketOrders(cfg.sibling_path(settings_file, "orders"), log=lambda text: api.note_once(text))
     info = infoapi.InfoApi(
-        ref, settings_file, note_once=lambda text: api.note_once(text), refresh=refwatch.RefStamp(ref).changed
+        ref,
+        settings_file,
+        note_once=lambda text: api.note_once(text),
+        refresh=refwatch.RefStamp(ref).changed,
+        icon_dir=cfg.data_dir(ROOT) / "icons",
+        prefs=lambda: tree_prefs_from(settings_file),
+        orders=market,
+    )
+    stock_src = stock.StockSource(
+        ref, player_id_from(settings_file), me.stock_base, log=log, region=calc_region_from(settings_file)
     )
     api = CalcApi(
         store,
@@ -793,6 +841,7 @@ def make_parts(settings_file):
         hide_unpack=lambda: hide_unpack_from(settings_file),
         marks=MARKS,
         info=info,
+        stock=stock_src,
     )
     return store, saver, cache, api, request_file
 

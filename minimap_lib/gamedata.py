@@ -49,7 +49,7 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 READ_FIELDS = {
     "buff_desc": frozenset({"id", "description", "duration"}),
     "building_type_desc": frozenset({"id", "name"}),
-    "cargo_desc": frozenset({"id", "name", "tier", "rarity", "volume", "description"}),
+    "cargo_desc": frozenset({"id", "name", "tier", "rarity", "description", "icon_asset_name"}),
     "character_stat_desc": frozenset({"stat_type", "name"}),
     "crafting_recipe_desc": frozenset(
         {
@@ -68,10 +68,10 @@ READ_FIELDS = {
     ),
     "food_desc": frozenset({"item_id", "hunger", "hp", "stamina", "teleportation_energy", "buffs"}),
     "item_desc": frozenset(
-        {"id", "name", "tier", "rarity", "volume", "description", "item_list_id", "compendium_entry"}
+        {"id", "name", "tier", "rarity", "description", "item_list_id", "compendium_entry", "icon_asset_name"}
     ),
     "item_list_desc": frozenset({"id", "possibilities"}),
-    "resource_desc": frozenset({"id", "name", "tier", "tag"}),
+    "resource_desc": frozenset({"id", "name", "tier", "tag", "icon_asset_name"}),
     "skill_desc": frozenset({"id", "name"}),
     "tool_desc": frozenset({"item_id", "tool_type", "level", "power"}),
     "tool_type_desc": frozenset({"id", "name"}),

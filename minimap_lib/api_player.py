@@ -42,7 +42,16 @@ class PlayerApi:
                 "error": err,
             }
             self._pos = c
-            return c
+        self._first_calc_region(c)
+        return c
+
+    # "My region" of the calculator is filled once: with the region where the character is first seen. After that
+    # only the menu changes it (user decision 12.12).
+    def _first_calc_region(self, c):
+        s = self.settings
+        if not s.calc_region and c["pid"] == s.player_id and type(c["region"]) is int and c["region"] in mapurl.REGIONS:
+            s.calc_region = c["region"]
+            self._persist()
 
     def _player_info(self, c):
         if c["error"]:
@@ -153,7 +162,30 @@ class PlayerApi:
     def trail(self):
         if self._poller is None:
             return {"points": [], "active": False, "online": None, "error": ""}
-        return self._poller.snapshot(time.monotonic())
+        snap = self._poller.snapshot(time.monotonic())
+        switch = self._follow_region()
+        if switch:
+            snap["region_switch"] = switch
+        return snap
+
+    # While following, the region of resource points goes after the player's region: it switches once per
+    # change of the player's region (and once after follow is turned on), so a region picked by hand in the
+    # menu stays until the player moves to another region.
+    def _follow_region(self):
+        s = self.settings
+        if not s.follow:
+            self._auto_region = None
+            return None
+        target = getattr(self._poller, "target", None)
+        t = target() if target else None
+        if not t or t[1] == getattr(self, "_auto_region", None):
+            return None
+        self._auto_region = region = t[1]
+        if region not in mapurl.REGIONS or region == s.region:
+            return None
+        s.region = region
+        self._persist()
+        return {"region": region, "url": self._url()}
 
     def relay(self):
         if self._relay is None:

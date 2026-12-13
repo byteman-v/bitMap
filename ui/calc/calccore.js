@@ -766,6 +766,35 @@
     };
   }
 
+  // Stock icon of the "Select" tree. needAll: item -> amount summed over all places of the tree (nodes from
+  // K.compute, the current ways; collapsed branches count, marks do not). The icon compares the stock with
+  // that total, so an item has the same icon in every place.
+  function needAll(nodes) {
+    const out = {};
+    for (const nd of nodes.values()) out[nd.k] = (out[nd.k] || 0) + nd.n;
+    return out;
+  }
+  // "Gather" / "Craft" tabs: item -> amount summed over the rows of the tab (one item may have several rows:
+  // different recipes, byproducts); the stock icon of each such row compares with this sum.
+  function rowsNeed(rows) {
+    const out = {};
+    for (const x of rows || []) out[x.k] = (out[x.k] || 0) + x.n;
+    return out;
+  }
+  // Sum of a stock list [[storage label, quantity], ...] from the app; anything malformed counts as zero.
+  const stockHave = (list) =>
+    Array.isArray(list)
+      ? list.reduce((s, x) => s + (Array.isArray(x) && Number.isFinite(x[1]) && x[1] > 0 ? x[1] : 0), 0)
+      : 0;
+  // Level of the icon: 'g' (green) - the stock covers the whole need; 'w' (yellow) - at least half of it;
+  // 'd' (white) - less than half but more than zero; 'z' (grey) - nothing in storage. Exactly half is yellow.
+  // The icon is always drawn (user decision 12.12): a missing icon shifted the numbers.
+  function stockLevel(have, need) {
+    if (!(have > 0)) return 'z';
+    if (!(need > 0) || have >= need) return 'g';
+    return have * 2 >= need ? 'w' : 'd';
+  }
+
   const api = {
     SPARE,
     KEEP,
@@ -796,6 +825,10 @@
     approx,
     bypText,
     norm,
+    needAll,
+    rowsNeed,
+    stockHave,
+    stockLevel,
     make,
   };
   if (typeof module === 'object' && module && module.exports && typeof window === 'undefined') module.exports = api;

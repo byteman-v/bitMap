@@ -13,10 +13,10 @@ from minimap_lib import catalog, i18n, settings
 from minimap_lib.levels import LEVEL_XP
 
 # SHOW_FOR: the meter stays visible this long after the last gain. WINDOW: the rate uses gains of the
-# last 10 minutes. MIN_ELAPSED: the divisor is never less than a minute, so the very first gain does not
+# last 3 minutes (was 10: pauses dragged the rate down and it reacted slowly). MIN_ELAPSED: the divisor is never less than a minute, so the very first gain does not
 # produce a huge rate. XP_LOG_MAX: when the xp log grows past this, its older half is dropped.
 SHOW_FOR = 30.0
-WINDOW = 600.0
+WINDOW = 180.0
 XP_LOG_MAX = 300 * 1024
 MIN_ELAPSED = 60.0
 

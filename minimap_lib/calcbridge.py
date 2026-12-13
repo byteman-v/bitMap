@@ -40,7 +40,7 @@ def same_page(url, page):
 
 
 # Facade for js_api (see bridge.make_bridge). Checks here: save_state takes a string no longer than
-# calcstore.TEXT_MAX (its content is validated in calcstore.clean); me(refresh) takes a real boolean;
+# calcstore.TEXT_MAX (its content is validated in calcstore.clean); me(refresh) and stock(refresh) take a real boolean;
 # resize_to takes finite numbers; log takes text cut to MAX_LOG characters.
 def make_bridge(api):
     class CalcBridge:
@@ -65,6 +65,12 @@ def make_bridge(api):
                 return bad_input()
             return api.me(refresh)
 
+        # Own storages of the player (0.3.0, stock.StockSource): only a real boolean "refresh" (⟳).
+        def stock(self, refresh=False):
+            if refresh is not True and refresh is not False:
+                return bad_input()
+            return api.stock(refresh)
+
         def take_request(self):
             return api.take_request()
 
@@ -77,6 +83,17 @@ def make_bridge(api):
             if item is None or item[0] is None or (fresh is not True and fresh is not False):
                 return bad_input()
             return api.info_price(*item, fresh=fresh)
+
+        # Icon of a recipe tree tile (0.3.0): only an explicit item, the same check as info_card, or a gathering
+        # place - kind "resource" with a real int id in the same range (only here: a place has no card and no price).
+        # The answer is a data: URL, None (no icon at all) or the string "later" (no icon for now: the page asks again
+        # when a card is opened next time); the network part (one request at a time, with pauses) is in icons.IconStore.
+        def info_icon(self, kind, id):
+            if kind == "resource":
+                place = bridge.explicit_item("item", id)
+                return api.info_icon("resource", id) if place is not None else bad_input()
+            item = bridge.explicit_item(kind, id)
+            return api.info_icon(*item) if item is not None and item[0] is not None else bad_input()
 
         def info_search(self, query, tier=None):
             if tier is not None and not (type(tier) is int and 1 <= tier <= 10):

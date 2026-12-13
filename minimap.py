@@ -135,6 +135,8 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
         self._clip_seq = clip_seq or winctl.clipboard_seq
         self._link_seq = None
         self._sel_lock = threading.Lock()
+        # "Search everywhere": ticked positions (kind, id) shown in all regions; memory only, off after a restart
+        self._everywhere = set()
         self._calc = calc or calclaunch.Opener(
             calclaunch.request_path(cfg.settings_path(self._root)), APP, self._root, log=self.note_once
         )
@@ -248,12 +250,17 @@ class Api(MapApi, PlayerApi, PriceApi, SitePrefsApi, WindowApi, CalcApi):
             "site": s.site,
             "search_tier": s.search_tier,
             "auto_hide": s.auto_hide,
+            "show_empires": s.show_empires,
             "track": self._track(),
             "home": [s.home_n, s.home_e],
             "my_markets": list(cfg.market_ids(s.my_markets)),
             "calc_hide_unpack": s.calc_hide_unpack,
+            "calc_uses_order": s.calc_uses_order,
+            "calc_mine_first": s.calc_mine_first,
+            "calc_region": s.calc_region,
             "lang": s.lang,
             "names": self._names_state(),
+            "menu_closed": list(s.menu_closed),
         }
 
 

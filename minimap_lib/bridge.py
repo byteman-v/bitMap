@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from minimap_lib import i18n, view
 from minimap_lib.mapurl import REGIONS, SITES
-from minimap_lib.settings import HOME_MAX
+from minimap_lib.settings import HOME_MAX, MENU_GROUPS
 
 KINDS = ("res", "mob")
 MAX_QUERY = 64
@@ -139,7 +139,11 @@ def bad_input():
 #   find_player / choose_player - nickname cut to MAX_NAME chars, player id is up to 20 ASCII digits;
 #   open_calc - item kind and a positive int id within bounds, quantity is an int 1..1,000,000; open_info - no input;
 #   set_site / set_lang - value from the known list; set_alpha - int; resize_to - finite numbers;
-#   report_view / log_once - plain text with a length cap; set_follow / set_auto_hide - only True counts.
+#   report_view / log_once - plain text with a length cap; set_follow / set_auto_hide / set_show_empires - only
+#     True counts;
+#   set_everywhere - kind "res", "mob" or "grp" (the group only with id 1), id a positive int of up to 10 digits,
+#     only True switches it on;
+#   set_menu_closed - a list of strings no longer than the number of menu groups (names are checked by the Api).
 # Bad input returns {"error": ...} instead of raising.
 def make_bridge(api):
     class MinimapBridge:
@@ -188,6 +192,12 @@ def make_bridge(api):
                     return bad_input()
                 out.append((it[0], int(i)))
             return api.pick_all(out)
+
+        def set_everywhere(self, kind, id, on):
+            i = digits(id, 10)
+            if i is None or int(i) < 1 or (kind == "grp" and i != "1") or (kind != "grp" and kind not in KINDS):
+                return bad_input()
+            return api.set_everywhere(kind, int(i), on is True)
 
         def set_query(self, query):
             return api.set_query(text(query, MAX_QUERY))
@@ -253,11 +263,34 @@ def make_bridge(api):
                 return bad_input()
             return api.set_calc_hide_unpack(on)
 
+        def set_calc_uses_order(self, value):
+            if type(value) is not str or value not in ("orders", "name", "level"):
+                return bad_input()
+            return api.set_calc_uses_order(value)
+
+        def set_calc_mine_first(self, on):
+            if on is not True and on is not False:
+                return bad_input()
+            return api.set_calc_mine_first(on)
+
+        def set_calc_region(self, region):
+            if type(region) is not int:
+                return bad_input()
+            return api.set_calc_region(region)
+
         def set_auto_hide(self, on):
             return api.set_auto_hide(on is True)
 
+        def set_menu_closed(self, names):
+            if not (isinstance(names, list) and len(names) <= len(MENU_GROUPS) and all(type(n) is str for n in names)):
+                return bad_input()
+            return api.set_menu_closed(names)
+
         def set_follow(self, on):
             return api.set_follow(on is True)
+
+        def set_show_empires(self, on):
+            return api.set_show_empires(on is True)
 
         def set_site(self, site):
             return api.set_site(site) if site in SITES else bad_input()

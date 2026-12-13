@@ -35,12 +35,13 @@ def bcm_zoom(z):
 # bitcraftmap.com URL. Query parameters as the site reads them on page load: center=N,E and zoom - the
 # view; regionId; resourceId / enemyId - ids from the game reference (a resource group is a comma list);
 # playerId - the player marker; followPlayer=1 - follow the player.
-def bcm_url(kind, id, region, player_id, follow, view=None, mob=None):
+def bcm_url(kind, id, region, player_id, follow, view=None, mob=None, everywhere=False):
     parts = []
     if view:
         z, n, e = view
         parts += [f"center={n},{e}", f"zoom={bcm_zoom(z):.1f}"]
-    parts.append(f"regionId={region}")
+    if not everywhere:  # "Search everywhere": no regionId, the site then shows all regions
+        parts.append(f"regionId={region}")
     if kind and id is not None:
         if isinstance(id, (tuple, list)):
             id = ",".join(str(int(x)) for x in id) or None
@@ -59,9 +60,9 @@ def bcm_url(kind, id, region, player_id, follow, view=None, mob=None):
 # pid= and follow=1. The order is the one the map itself writes, so its own rewrite does not change the
 # string. pid/follow are added only when following: with pid the map flies to the player on load and
 # overrides the saved view. The map reads them only on load, so changing them needs a page reload.
-def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE, mob=None):
+def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE, mob=None, everywhere=False):
     if site == "bitcraftmap":
-        return bcm_url(kind, id, region, player_id, follow, view, mob=mob)
+        return bcm_url(kind, id, region, player_id, follow, view, mob=mob, everywhere=everywhere)
     parts = []
     if view:
         z, n, e = view
@@ -71,7 +72,8 @@ def map_url(kind, id, region, player_id, follow, view=None, site=DEFAULT_SITE, m
         parts.append(f"{kind}={value}")
     if mob:
         parts.append("mob=" + ",".join(str(int(x)) for x in mob))
-    parts.append(f"r={region}")
+    # "Search everywhere": every region of the world, ascending (the map reads r= as a comma list, map code 12.12)
+    parts.append("r=" + (",".join(str(r) for r in sorted(REGIONS)) if everywhere else str(region)))
     if follow and player_id:
         parts += [f"pid={quote(str(player_id), safe='')}", "follow=1"]
     return BASE + "#" + "&".join(parts)

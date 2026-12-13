@@ -363,6 +363,14 @@
     if (!r) return;
     trail = r;
     trail.got = Date.now();
+    const sw = r.region_switch;
+    if (sw && sw.url) {
+      const st = mm.state,
+        sel = mm.$('region');
+      if (st) st.region = sw.region;
+      if (sel) sel.value = sw.region;
+      if (mm.setUrl) mm.setUrl({ url: sw.url }, true);
+    }
     mm.$('follow').title = r.error
       ? T('Follow the character — {error}', { error: r.error })
       : r.online === false

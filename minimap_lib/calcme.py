@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from minimap_lib import calcdata, i18n, players, settings as cfg
+from minimap_lib import calcdata, i18n, players, settings as cfg, stock
 
 XP_FILE_GAP = 10.0
 XP_FILE_KEEP = 60.0
@@ -168,6 +168,7 @@ class MeSource:
         self._pid = pid
         self._net_xp, self._xp_at = None, None
         self._items, self._items_at = None, None
+        self._invs, self._invs_wall = None, None
         self._fails = 0
         self._error, self._at = "", ""
 
@@ -190,7 +191,11 @@ class MeSource:
             if need_items:
                 if need_xp:
                     self._sleep(NET_PAUSE)
-                items = toolbelt_items(self._fetch(PLAYER_URL + pid + "/inventories"))
+                data = self._fetch(PLAYER_URL + pid + "/inventories")
+                invs = data.get("inventories") if isinstance(data, dict) else None
+                if isinstance(invs, list):
+                    self._invs, self._invs_wall = [i for i in invs if isinstance(i, dict)], self._wall()
+                items = toolbelt_items(data)
                 if items is None:
                     self._error = i18n.t(NO_TOOLBELT)
                     self._say("calculator: " + NO_TOOLBELT)
@@ -209,6 +214,12 @@ class MeSource:
                 self._error = players.error_text(e)
             self._say(f"calculator: player from bitjita: {type(e).__name__}: {e}"[:300])
         self._fails = self._fails + 1 if self._error else 0
+
+    # For the stock (stock.StockSource): the last /inventories answer of the current player, without any request.
+    def stock_base(self):
+        with self._lock:
+            invs = self._invs
+            return self._pid, stock.region_of(invs), invs, self._invs_wall
 
     # Returns the snapshot, going to the network only when needed and allowed: xp is requested only if
     # the minimap's file gave nothing; cached answers older than ME_TTL are refreshed; after failures the

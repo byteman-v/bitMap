@@ -67,6 +67,9 @@ class Settings:
     bcm_layers: str = ""
     bcm_base: str = ""
     bj_colors: str = ""
+    # Empire territories on the map: one setting for both sites, off by default; it wins over the site's own
+    # layer panel (bitjita category "territory", bitcraftmap layer "Territories").
+    show_empires: bool = False
     auto_hide: bool = True
     game_anchor: bool = False
     game_dx: int = 0
@@ -75,7 +78,27 @@ class Settings:
     home_e: int = view.DEFAULT_CENTER[1]
     my_markets: str = ""
     calc_hide_unpack: bool = True
+    # Info tab, recipe tree, right side ("used to make"): order of the recipes - "orders" (market orders, the
+    # default), "name" or "level" (skill level); and whether recipes the player can do by level go first.
+    calc_uses_order: str = "orders"
+    calc_mine_first: bool = True
+    # The player's region for the calculator's own-storage icons (0.3.0): the game mirror of this region is read.
+    # 0 - not set yet: the minimap writes the region where it first sees the character; then only the menu changes it.
+    calc_region: int = 0
     lang: str = i18n.DEFAULT
+    # Collapsed groups of the settings menu (names from MENU_GROUPS, in that order); empty - all groups are open.
+    # Kept by the app, not in the page's localStorage: the page is a third-party site and there are two of them.
+    menu_closed: list = dataclasses.field(default_factory=list)
+
+
+MENU_GROUPS = ("player", "map", "window", "calc")
+USES_ORDERS = ("orders", "name", "level")
+
+
+def menu_groups(value) -> list:
+    if not isinstance(value, list):
+        return []
+    return [g for g in MENU_GROUPS if g in value]
 
 
 def market_ids(text) -> tuple:
@@ -147,6 +170,12 @@ def load_settings(path: Path, strict: bool = False) -> Settings:
         kept.pop("home_e", None)
     if kept.get("lang", i18n.DEFAULT) not in i18n.LANGS:
         del kept["lang"]
+    if kept.get("calc_uses_order", "orders") not in USES_ORDERS:
+        del kept["calc_uses_order"]
+    if kept.get("calc_region", 0) and kept["calc_region"] not in mapurl.REGIONS:
+        del kept["calc_region"]
+    if "menu_closed" in kept:
+        kept["menu_closed"] = menu_groups(kept["menu_closed"])
     if "selection" in kept and kept["selection"] and parse_selection(kept["selection"]) is None:
         del kept["selection"]
     if len(kept.get("search_query", "")) > QUERY_LEN:

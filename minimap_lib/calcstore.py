@@ -1,6 +1,7 @@
 # Calculator storage: the working calculation, the list of saved ones and the window place, in
 # data/minimap_calc_<computer>.json next to the minimap settings file.
-# State: {"work": the calculation on screen or None, "saved": [up to KEEP saved calculations]}.
+# State: {"work": the calculation on screen or None, "saved": [up to KEEP saved calculations]}, plus the
+# optional fields of the Info tab and the Notes text ("notes", up to NOTES_MAX characters; see _info, _notes).
 # The state is written by the page, i.e. it is untrusted input: everything goes through clean() (shape
 # and size caps), the rest is dropped. Window place is written by the program only.
 # A calculation: {id, v: 2, name, item: key, qty, open: [keys expanded on screen], rec: {tree path
@@ -36,6 +37,8 @@ TEXT_MAX = 5_000_000
 QTY_MAX = 1_000_000
 WIN_MAX = 1_000_000
 INFO_Q_MAX = 80
+# NOTES_MAX - characters in the Notes tab (one dense A4 page); the page uses the same number (calc.js).
+NOTES_MAX = 3000
 ID_MAX = 999_999_999_999
 BAD_KEEP = 3
 
@@ -56,6 +59,7 @@ _KEY = re.compile(r"[01]:[0-9]{1,12}")
 _PATH = re.compile(r"[01]:[0-9]{1,12}(?:>[01]:[0-9]{1,12})*")
 _ID = re.compile(r"[a-z0-9]{1,24}")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+_NOTES_JUNK = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]+")
 
 
 def store_path(settings_file):
@@ -134,7 +138,7 @@ def _newest(items):
 
 
 # The Info tab of the window: "info" - the last item shown {"kind": 0|1, "id"}, "info_q" / "info_tier" - the
-# search query and tier, "tab" - 1 when the Info tab is open. Only valid non-default values are kept, so a
+# search query and tier, "tab" - the open tab: 1 Info, 2 Notes. Only valid non-default values are kept, so a
 # state without them (and every file written before 0.2.0) keeps its old shape.
 def _info(raw):
     out = {}
@@ -153,9 +157,20 @@ def _info(raw):
     tier = raw.get("info_tier")
     if type(tier) is int and 1 <= tier <= 10:
         out["info_tier"] = tier
-    if type(raw.get("tab")) is int and raw["tab"] == 1:
-        out["tab"] = 1
+    if type(raw.get("tab")) is int and raw["tab"] in (1, 2):
+        out["tab"] = raw["tab"]
     return out
+
+
+# The Notes tab: "notes" - one plain-text sheet, not tied to any calculation. Line breaks become "\n";
+# tabs and "\n" stay, other control characters and lone surrogates (half of a UTF-16 pair - they would
+# break the UTF-8 write of the whole file) are dropped; longer than NOTES_MAX is cut. Empty is not stored.
+def _notes(raw):
+    text = raw.get("notes")
+    if not isinstance(text, str):
+        return None, False
+    text = _NOTES_JUNK.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    return text[:NOTES_MAX] or None, len(text) > NOTES_MAX
 
 
 def clean(raw):
@@ -163,7 +178,11 @@ def clean(raw):
         return None, True
     saved, cut = _newest(raw["saved"])
     work, work_cut = (None, False) if raw.get("work") is None else _calc(raw["work"])
-    return dict({"work": work, "saved": saved[:KEEP]}, **_info(raw)), cut or work_cut or len(saved) > KEEP
+    notes, notes_cut = _notes(raw)
+    out = dict({"work": work, "saved": saved[:KEEP]}, **_info(raw))
+    if notes is not None:
+        out["notes"] = notes
+    return out, cut or work_cut or notes_cut or len(saved) > KEEP
 
 
 def from_old(raw):
